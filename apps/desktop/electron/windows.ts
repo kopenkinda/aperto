@@ -222,6 +222,74 @@ export async function setRetinaMode(bottle: string, on: boolean) {
   });
 }
 
+/** Where Sikarugir Creator puts the wrappers it makes. */
+const wrappersDirectory = path.join(homedir(), "Applications", "Sikarugir");
+const wrapperPath = (name: string) => path.join(wrappersDirectory, `${name}.app`);
+/** The wrapper's launcher, which sets up its Wine engine and renderers from its Info.plist. */
+export const wrapperLauncher = (name: string) =>
+  path.join(wrapperPath(name), "Contents", "MacOS", "wineskinlauncher");
+
+/** Sikarugir wrappers with a Wine engine, by name. */
+export async function listWrappers(): Promise<string[]> {
+  const entries = await readdir(wrappersDirectory).catch(() => [] as string[]);
+  const wrappers: string[] = [];
+  for (const entry of entries) {
+    const name = entry.replace(/\.app$/i, "");
+    if (
+      name !== entry &&
+      (await exists(wrapperLauncher(name))) &&
+      (await exists(path.join(wrapperPath(name), "Contents", "SharedSupport", "wine", "bin")))
+    )
+      wrappers.push(name);
+  }
+  return wrappers.sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Runs a game through a wrapper's launcher, which only passes arguments to programs it is given
+ * as a batch file. Wine reads batch files in the DOS code page, so the game's folder, program,
+ * and arguments come in through the environment instead, where any characters survive. The
+ * launcher always exits 0, so the script leaves the game's exit code in a file.
+ */
+export const wrapperScript = [
+  "@echo off",
+  'cd /d "%APERTO_FOLDER%"',
+  '"%APERTO_PROGRAM%" %APERTO_ARGUMENTS%',
+  // Redirecting first, since `echo 3>file` would redirect stream 3.
+  '>"%APERTO_STATUS%" echo %ERRORLEVEL%',
+  "",
+].join("\r\n");
+
+/** Wine's name for a Mac path: everything under `/` is drive Z. */
+const windowsPath = (file: string) => `Z:${file.replace(/\//g, "\\")}`;
+
+/** The environment `wrapperScript` reads, each argument quoted as CrossOver does. */
+export function wrapperEnvironment(
+  folder: string,
+  program: string,
+  args: readonly string[],
+  status: string,
+) {
+  if (args.some((arg) => arg.includes('"')))
+    throw new Error("Sikarugir cannot pass an argument with a double quote in it.");
+  return {
+    APERTO_FOLDER: windowsPath(folder),
+    APERTO_PROGRAM: windowsPath(program),
+    APERTO_ARGUMENTS: args.map((arg) => `"${arg}"`).join(" "),
+    APERTO_STATUS: windowsPath(status),
+  };
+}
+
+/**
+ * Whether anything runs in a wrapper. Its launcher only waits for the first program it starts, so
+ * a game started while another runs would seem to close at once.
+ */
+export async function wrapperBusy(name: string) {
+  const wine = path.join(wrapperPath(name), "Contents", "SharedSupport", "wine") + "/";
+  const { stdout } = await execute("/bin/ps", ["-axo", "command="]);
+  return stdout.split("\n").some((line) => line.startsWith(wine));
+}
+
 /** The `"key" "value"` pairs of a Steam manifest; nested sections are flattened. */
 export function steamValues(text: string): Map<string, string[]> {
   const values = new Map<string, string[]>();

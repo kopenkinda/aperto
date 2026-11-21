@@ -5,6 +5,7 @@ import {
   linkedSites,
   shownAgents,
   shownSites,
+  runsIn,
   steamApp,
   updateAvailable,
   searchName,
@@ -300,5 +301,14 @@ describe("shownAgents", () => {
     ];
     expect(shownAgents({ agents })).toEqual(agents);
     expect(shownAgents({ agents, hiddenAgents: ["pi"] })).toEqual([agents[0]]);
+  });
+});
+
+describe("runsIn", () => {
+  it("prefers the game's own bottle or wrapper to the library's default", () => {
+    const library = { defaultWrapper: "Games", defaultBottle: null };
+    expect(runsIn({ bottle: "Steam" }, library)).toEqual({ app: "crossover", name: "Steam" });
+    expect(runsIn({ bottle: null }, library)).toEqual({ app: "sikarugir", name: "Games" });
+    expect(runsIn({}, {})).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { steamValues } from "./windows";
+import { steamValues, wrapperEnvironment } from "./windows";
 
 describe("Steam manifests", () => {
   it("reads app manifests and library folders, including Windows paths", () => {
@@ -13,5 +13,26 @@ describe("Steam manifests", () => {
       '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"C:\\\\Program Files (x86)\\\\Steam"\n\t}\n\t"1"\n\t{\n\t\t"path"\t\t"D:\\\\SteamLibrary"\n\t}\n}\n',
     );
     expect(folders.get("path")).toEqual(["C:\\Program Files (x86)\\Steam", "D:\\SteamLibrary"]);
+  });
+});
+
+describe("Sikarugir wrappers", () => {
+  it("hands the game to the batch file as Windows paths with each argument quoted", () => {
+    expect(
+      wrapperEnvironment(
+        "/Games/ゲーム 100%",
+        "/Games/ゲーム 100%/Game.exe",
+        ["-x", "a & b"],
+        "/Aperto/status",
+      ),
+    ).toEqual({
+      APERTO_FOLDER: "Z:\\Games\\ゲーム 100%",
+      APERTO_PROGRAM: "Z:\\Games\\ゲーム 100%\\Game.exe",
+      APERTO_ARGUMENTS: '"-x" "a & b"',
+      APERTO_STATUS: "Z:\\Aperto\\status",
+    });
+    expect(() => wrapperEnvironment("/G", "/G/Game.exe", ['say "hi"'], "/s")).toThrow(
+      /double quote/,
+    );
   });
 });

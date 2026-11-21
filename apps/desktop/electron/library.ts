@@ -11,6 +11,7 @@ import {
   metadataSites,
   normalizeTags,
   sandboxable,
+  runsIn,
   steamApp,
   updateAvailable,
   searchName,
@@ -36,6 +37,7 @@ import {
   storeNames,
   type RefillReport,
   type SteamInstall,
+  type WindowsPlace,
   type Snapshot,
 } from "../src/model";
 import { downloadImage, readableImage } from "./artwork";
@@ -103,8 +105,13 @@ import {
   bottlesDirectory,
   crossoverWine,
   listBottles,
+  listWrappers,
   setRetinaMode,
   wineArgs,
+  wrapperBusy,
+  wrapperEnvironment,
+  wrapperLauncher,
+  wrapperScript,
 } from "./windows";
 import {
   changePlugins,
@@ -187,8 +194,11 @@ async function deleted(folder: string): Promise<boolean> {
 
 export class DesktopLibrary {
   readonly runtimes: RuntimeManager;
-  /** Running games, each with how to stop it. */
-  readonly running = new Map<string, { stop: () => void; stopped: boolean }>();
+  /** Running games, each with how to stop it and the bottle or wrapper a Windows game started in. */
+  readonly running = new Map<
+    string,
+    { stop: () => void; stopped: boolean; place?: WindowsPlace | undefined }
+  >();
   private readonly busy = new Set<string>();
   private scanning: Promise<ScanReport> | null = null;
   private lastScan: ScanReport | null = null;
@@ -247,6 +257,7 @@ export class DesktopLibrary {
       lastScan: this.lastScan,
       checkingUpdates: this.updateProgress,
       bottles: (await exists(crossoverWine)) ? await listBottles() : null,
+      wrappers: await listWrappers(),
       agents: this.agents(),
       terminals: await installedTerminals(),
     };
@@ -616,7 +627,13 @@ export class DesktopLibrary {
       return this.snapshot();
     }
     if (command.action === "setDefaultBottle") {
-      await this.store.update((state) => ({ ...state, defaultBottle: command.bottle }));
+      // One default: choosing a wrapper clears the bottle, and the other way round.
+      const wrapper = command.wrapper ?? null;
+      await this.store.update((state) => ({
+        ...state,
+        defaultBottle: wrapper ? null : command.bottle,
+        defaultWrapper: wrapper,
+      }));
       return this.snapshot();
     }
     if (command.action === "scan") {
@@ -658,11 +675,23 @@ export class DesktopLibrary {
             if (!sandboxable(game)) throw new Error("Aperto cannot sandbox this kind of game.");
             change.sandbox = command.sandbox;
           }
-          if (command.bottle !== undefined || command.highResolution !== undefined) {
+          if (
+            command.bottle !== undefined ||
+            command.wrapper !== undefined ||
+            command.highResolution !== undefined
+          ) {
             if (kind !== "windows") throw new Error("Only Windows games run in a bottle.");
-            if (game.steam && command.bottle !== undefined && command.bottle !== game.steam.bottle)
+            if (
+              game.steam &&
+              ((command.bottle !== undefined && command.bottle !== game.steam.bottle) ||
+                command.wrapper)
+            )
               throw new Error("A Steam game runs in the bottle Steam installed it in.");
+            // A game runs in one place, so choosing a bottle or a wrapper clears the other.
             if (command.bottle !== undefined) change.bottle = command.bottle;
+            if (command.wrapper !== undefined) change.wrapper = command.wrapper;
+            if (command.bottle) change.wrapper = null;
+            if (command.wrapper) change.bottle = null;
             if (command.highResolution !== undefined)
               change.highResolution = command.highResolution;
           }
@@ -1272,8 +1301,10 @@ export class DesktopLibrary {
         step("Getting Legendary…");
         const binary = await legendaryBinary(this.store.directory);
         const mac = game.platforms.includes("mac");
-        if (!mac && !(await exists(crossoverWine)))
-          throw new Error(`${game.title} only has a Windows version, which needs CrossOver.`);
+        if (!mac && !(await exists(crossoverWine)) && !(await listWrappers()).length)
+          throw new Error(
+            `${game.title} only has a Windows version, which needs CrossOver or a Sikarugir wrapper.`,
+          );
         await epicInstall(
           binary,
           this.epicConfig,
@@ -1929,10 +1960,13 @@ export class DesktopLibrary {
         ? "on: no internet, no other programs, writes only to the game folder and its data"
         : "off"
       : null;
+    const place = runsIn(game, this.store.value);
     const how = game.steam
       ? `Windows game installed with Steam in the CrossOver bottle "${game.steam.bottle}". Play starts it through that bottle's Steam; the user can also have Aperto run ${game.executable} in the bottle directly, like Run Command.`
       : kind === "windows"
-        ? `Windows game run with CrossOver's wine in the bottle "${game.bottle ?? this.store.value.defaultBottle ?? "(none chosen)"}", like Run Command: ${game.executable}`
+        ? place?.app === "sikarugir"
+          ? `Windows game run through the Sikarugir wrapper ~/Applications/Sikarugir/${place.name}.app, whose launcher and Info.plist set up its Wine engine and renderers: ${game.executable}. Its Wine prefix is the wrapper's Contents/SharedSupport/prefix.`
+          : `Windows game run with CrossOver's wine in the bottle "${place?.name ?? "(none chosen)"}", like Run Command: ${game.executable}`
         : kind === "mac"
           ? steamApp(game)
             ? `Mac app installed with Steam (app ${steamApp(game)}). Play starts it through Steam with \`open steam://run/${steamApp(game)}\`; the user can also have Aperto open it directly with \`open -W -n ${game.executable}\`.`
@@ -1965,21 +1999,58 @@ export class DesktopLibrary {
           ]
         : []),
       ...(links.length ? [`- Pages: ${links.join(", ")}`] : []),
-      `- Aperto's settings for this game: the entry with "id": "${game.id}" in the "games" array of ${this.store.file}. "flags" holds the launch arguments, one array item each (a switch's value is the next item); ${kind === "windows" ? '"bottle" and "highResolution" choose the CrossOver bottle and its Retina mode; ' : kind === "nwjs" ? '"runtime" is the NW.js version; ' : ""}"sandbox": false turns Aperto's sandbox off. Aperto reloads the file when it changes, and the next launch uses the new settings. Keep the JSON valid; Aperto keeps the version before its last write in library.json.previous.`,
+      `- Aperto's settings for this game: the entry with "id": "${game.id}" in the "games" array of ${this.store.file}. "flags" holds the launch arguments, one array item each (a switch's value is the next item); ${kind === "windows" ? '"bottle" or "wrapper" chooses the CrossOver bottle or Sikarugir wrapper, and "highResolution" the bottle\'s Retina mode; ' : kind === "nwjs" ? '"runtime" is the NW.js version; ' : ""}"sandbox": false turns Aperto's sandbox off. Aperto reloads the file when it changes, and the next launch uses the new settings. Keep the JSON valid; Aperto keeps the version before its last write in library.json.previous.`,
       ...(kind === "rgss"
         ? [
             `- mkxp-z's settings for this game: ${ownedPath(this.store.directory, path.join("mkxp-z", "data"), game.id)}`,
           ]
         : []),
-      `- The game's own settings and saves are usually in its folder${kind === "renpy" ? " and ~/Library/RenPy" : kind === "windows" ? " or in the bottle's drive_c user folders" : ""}.`,
+      `- The game's own settings and saves are usually in its folder${kind === "renpy" ? " and ~/Library/RenPy" : kind === "windows" ? ` or in the ${place?.app === "sikarugir" ? "wrapper" : "bottle"}'s drive_c user folders` : ""}.`,
       `- Running now: ${this.running.has(game.id) ? "yes; ask the user to close it in Aperto before changing its files" : "no"}`,
     ].join("\n");
   }
 
-  private bottleFor(game: Game) {
-    const bottle = game.bottle ?? this.store.value.defaultBottle;
-    if (!bottle) throw new Error("Choose a CrossOver bottle in Settings to run Windows games.");
-    return bottle;
+  /** The running Windows games, other than `game`, in the same bottle or wrapper. */
+  private sharing(game: Game, place: WindowsPlace) {
+    return this.store.value.games.filter((other) => {
+      const theirs = other.id !== game.id && this.running.get(other.id)?.place;
+      return !!theirs && theirs.app === place.app && theirs.name === place.name;
+    });
+  }
+
+  /**
+   * Runs a Windows game through a Sikarugir wrapper's launcher, which waits for the game. Stopping
+   * ends everything in the wrapper, which only this game runs in; ending the launcher itself
+   * would leave its lock behind, and the wrapper would ignore the next launch.
+   */
+  private async startWrapped(game: Game, wrapper: string, executable: string) {
+    if (!(await listWrappers()).includes(wrapper))
+      throw new Error(`The Sikarugir wrapper "${wrapper}" no longer exists. Choose another one.`);
+    // A game Aperto just started may not show in `ps` yet.
+    const [other] = this.sharing(game, { app: "sikarugir", name: wrapper });
+    if (other || (await wrapperBusy(wrapper)))
+      throw new Error(
+        `Close ${other?.name ?? "what is running in it"} first. Sikarugir runs one program at a time in the "${wrapper}" wrapper.`,
+      );
+    const status = path.join(this.store.directory, `sikarugir-${game.id}.status`);
+    await rm(status, { force: true });
+    const env = wrapperEnvironment(game.root, executable, game.flags, status);
+    const script = path.join(this.store.directory, "sikarugir.bat");
+    await atomicWrite(script, wrapperScript);
+    const launcher = wrapperLauncher(wrapper);
+    return this.start(game, `Sikarugir · ${wrapper}`, launcher, [script], {
+      place: { app: "sikarugir", name: wrapper },
+      env,
+      flags: [...game.flags],
+      // No status means the script never finished, such as when the wrapper ignored the launch.
+      exitCode: async () => {
+        const code = await readFile(status, "utf8").catch(() => null);
+        await rm(status, { force: true }).catch(() => {});
+        return code === null ? null : Number(code.trim());
+      },
+      stop: () =>
+        spawn(launcher, ["WSS-wineserverkill"], { stdio: "ignore" }).on("error", () => {}),
+    });
   }
 
   /** Starts a game. A Steam game starts through Steam unless `via` asks Aperto to run it itself. */
@@ -2049,11 +2120,17 @@ export class DesktopLibrary {
       return this.startSteam(game, game.steam);
     }
     if (gameKind(game) === "windows") {
-      const bottle = this.bottleFor(game);
+      const place = runsIn(game, this.store.value);
+      if (!place)
+        throw new Error(
+          "Choose a CrossOver bottle or Sikarugir wrapper in Settings to run Windows games.",
+        );
       if (!game.executable || !(await exists(game.executable)))
         throw new Error("The game's executable is missing. Locate the game folder again.");
-      await this.prepareBottle(game, bottle);
       const executable = game.executable;
+      if (place.app === "sikarugir") return this.startWrapped(game, place.name, executable);
+      const bottle = place.name;
+      await this.prepareBottle(game, bottle);
       // Like dropping the .exe on CrossOver's Run Command: nothing is registered in the bottle. A
       // path as the first argument runs that file; `--cx-app` would look it up in the bottle.
       return this.start(
@@ -2062,6 +2139,7 @@ export class DesktopLibrary {
         crossoverWine,
         wineArgs(bottle, ["--workdir", game.root, executable, ...game.flags], "game"),
         {
+          place,
           // CrossOver's launcher waits on the Windows process; end that process in the bottle.
           stop: (child) =>
             spawn(
@@ -2118,6 +2196,12 @@ export class DesktopLibrary {
     options: {
       sandbox?: SandboxAccess;
       stop?: (child: ChildProcess) => void;
+      place?: WindowsPlace;
+      env?: Record<string, string>;
+      /** The game's own arguments, when `args` are the runtime's. */
+      flags?: string[];
+      /** The game's exit code, when the process exits 0 whatever the game does. */
+      exitCode?: () => Promise<number | null>;
     } = {},
   ) {
     const sandbox =
@@ -2126,8 +2210,13 @@ export class DesktopLibrary {
     const [command, commandArgs] = sandbox
       ? await sandboxed(executable, args, sandbox)
       : [executable, args];
-    const { id, startedAt } = await this.recordLaunch(game, runtime, args, sandbox !== null);
-    const env = { ...process.env };
+    const { id, startedAt } = await this.recordLaunch(
+      game,
+      runtime,
+      options.flags ?? args,
+      sandbox !== null,
+    );
+    const env = { ...process.env, ...options.env };
     delete env.NW_PRE_ARGS;
     delete env.NODE_OPTIONS;
     delete env.NODE_PATH;
@@ -2139,6 +2228,7 @@ export class DesktopLibrary {
     const session = {
       stopped: false,
       stop: () => (options.stop ? options.stop(child) : child.kill("SIGTERM")),
+      place: options.place,
     };
     this.running.set(game.id, session);
     this.changed();
@@ -2152,8 +2242,9 @@ export class DesktopLibrary {
     child.on("error", (error) => {
       errorMessage = message(error);
     });
-    child.once("close", (code, signal) => {
+    child.once("close", async (exited, signal) => {
       this.running.delete(game.id);
+      const code = options.exitCode && exited === 0 ? await options.exitCode() : exited;
       const outcome = session.stopped
         ? "stopped"
         : errorMessage || code !== 0 || signal
@@ -2269,6 +2360,7 @@ export class DesktopLibrary {
     const marker = `\\steamapps\\common\\${steam.installdir}\\`.toLowerCase();
     const executables = new Set<string>();
     return this.followSteam(game, {
+      place: { app: "crossover", name: steam.bottle },
       runtime: `Steam · ${steam.bottle}`,
       args,
       client: `Steam in the "${steam.bottle}" bottle`,
@@ -2323,6 +2415,7 @@ export class DesktopLibrary {
   private async followSteam(
     game: Game,
     steam: {
+      place?: WindowsPlace;
       runtime: string;
       args: string[];
       /** The Steam client, as named in the message when the game does not start. */
@@ -2343,7 +2436,7 @@ export class DesktopLibrary {
       (await execute("/bin/ps", ["-axo", "command="]).catch(() => ({ stdout: "" }))).stdout
         .split("\n")
         .filter(steam.matches);
-    const session = { stopped: false, stop: steam.stop };
+    const session = { stopped: false, stop: steam.stop, place: steam.place };
     this.running.set(game.id, session);
     this.changed();
     await this.countPlay(game, startedAt);
@@ -2386,13 +2479,8 @@ export class DesktopLibrary {
     if (!(await exists(path.join(bottlesDirectory, bottle, "cxbottle.conf"))))
       throw new Error(`The CrossOver bottle "${bottle}" no longer exists. Choose another one.`);
     const highResolution = !!game.highResolution;
-    const sharing = this.store.value.games.find(
-      (other) =>
-        other.id !== game.id &&
-        this.running.has(other.id) &&
-        gameKind(other) === "windows" &&
-        this.bottleFor(other) === bottle &&
-        !!other.highResolution !== highResolution,
+    const sharing = this.sharing(game, { app: "crossover", name: bottle }).find(
+      (other) => !!other.highResolution !== highResolution,
     );
     if (sharing)
       throw new Error(

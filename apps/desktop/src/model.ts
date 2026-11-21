@@ -56,8 +56,10 @@ export const GameSchema = Schema.Struct({
   // Windows games run through CrossOver; Mac games are app bundles. Older libraries omit these.
   kind: Schema.optionalKey(Schema.Literals(["nwjs", "windows", "mac", "renpy", "rgss"])),
   executable: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  /** CrossOver bottle for this game; unset uses the library's default bottle. */
+  /** CrossOver bottle for this game; unset uses the library's default. */
   bottle: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Sikarugir wrapper for this game, by name; set, it wins over `bottle`. */
+  wrapper: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** A game installed with Steam inside a CrossOver bottle, which that bottle's Steam starts. */
   steam: Schema.optionalKey(SteamInstallSchema),
   /** Runs a Windows game in CrossOver's high resolution (Retina) mode. */
@@ -134,6 +136,19 @@ export function migrateLibrary(data: unknown): unknown {
   };
 }
 export const gameKind = (game: Pick<Game, "kind">) => game.kind ?? "nwjs";
+/** Where a Windows game runs: a CrossOver bottle or a Sikarugir wrapper, by name. */
+export type WindowsPlace = { app: "crossover" | "sikarugir"; name: string };
+/** The game's own choice first, then the library's default; null when neither is set. */
+export function runsIn(
+  game: Pick<Game, "bottle" | "wrapper">,
+  library: Pick<Library, "defaultBottle" | "defaultWrapper">,
+): WindowsPlace | null {
+  if (game.wrapper) return { app: "sikarugir", name: game.wrapper };
+  if (game.bottle) return { app: "crossover", name: game.bottle };
+  if (library.defaultWrapper) return { app: "sikarugir", name: library.defaultWrapper };
+  if (library.defaultBottle) return { app: "crossover", name: library.defaultBottle };
+  return null;
+}
 /**
  * The Steam app a Steam client installed this game as, which can start it: one in a CrossOver
  * bottle, or a Mac game in a Mac Steam library. Null for games that are only linked to Steam.
@@ -193,6 +208,8 @@ export const LibrarySchema = Schema.Struct({
   // Folder scanned for games on startup, on focus, and on request. Older libraries omit it.
   gamesFolder: Schema.optionalKey(Schema.NullOr(Schema.String)),
   defaultBottle: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Sikarugir wrapper Windows games run in by default, instead of `defaultBottle`. */
+  defaultWrapper: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Bundle ID of the terminal that opens game folders; unset picks one automatically. */
   terminal: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Shell commands run when Aperto opens or quits and when a game starts or ends. */
@@ -258,6 +275,8 @@ export type Snapshot = Library & {
   checkingUpdates: { checked: number; total: number } | null;
   /** CrossOver bottles, or null when CrossOver is not installed. */
   bottles: string[] | null;
+  /** Sikarugir wrappers in ~/Applications/Sikarugir, by name. */
+  wrappers: string[];
   /** Coding agents the user's shell can run, which open in a game's folder from its page. */
   agents: Agent[];
   /** Supported terminals installed on this Mac, the automatic choice first. */
@@ -398,9 +417,11 @@ export const CommandSchema = Schema.Union([
     event: HookEventSchema,
     script: Schema.String,
   }),
+  /** Sets where Windows games run by default: a CrossOver bottle or a Sikarugir wrapper. */
   Schema.Struct({
     action: Schema.Literal("setDefaultBottle"),
     bottle: Schema.NullOr(Schema.String),
+    wrapper: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
   Schema.Struct({
     action: Schema.Literal("update"),
@@ -409,6 +430,7 @@ export const CommandSchema = Schema.Union([
     name: Schema.optionalKey(Schema.String),
     runtime: Schema.optionalKey(Schema.NullOr(Schema.String)),
     bottle: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    wrapper: Schema.optionalKey(Schema.NullOr(Schema.String)),
     highResolution: Schema.optionalKey(Schema.Boolean),
     flags: Schema.optionalKey(Schema.String),
     sandbox: Schema.optionalKey(Schema.Boolean),

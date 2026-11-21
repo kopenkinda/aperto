@@ -25,6 +25,7 @@ import { PluginsSection } from "@/components/PluginsSection";
 import { Field, Note, SettingsCard, useSaved } from "@/components/settings";
 import { Label } from "@/components/ui/label";
 import { TagEditor } from "@/components/TagEditor";
+import { WindowsHelp, WindowsPlacePicker } from "@/components/WindowsPlacePicker";
 import { TagLine } from "@/components/TagLine";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -63,6 +64,7 @@ import {
   chosenOption,
   compareVersions,
   gameKind,
+  runsIn,
   steamApp,
   shownAgents,
   launchOptions,
@@ -78,6 +80,7 @@ import {
   type Game,
   type Launch,
   type Snapshot,
+  type WindowsPlace,
 } from "./model";
 import { request, useTask } from "./desktop";
 
@@ -126,19 +129,14 @@ export function lastPlayed(game: Game) {
   return relative.format(days, "day").replace(/^./, (letter) => letter.toUpperCase());
 }
 
-/** The bottle a Windows game runs in, or null when none is chosen. */
-export function bottleOf(game: Game, snapshot: Snapshot) {
-  return game.bottle ?? snapshot.defaultBottle ?? null;
-}
-
 /** Whether Play can start the game, so the list and the page agree. */
 export function playable(game: Game, snapshot: Snapshot) {
   if (snapshot.missing.includes(game.id)) return false;
   const kind = gameKind(game);
   if (kind === "mac" || kind === "renpy" || kind === "rgss") return true;
-  return kind === "windows"
-    ? snapshot.bottles !== null && bottleOf(game, snapshot) !== null
-    : game.runtime !== null;
+  if (kind !== "windows") return game.runtime !== null;
+  const place = runsIn(game, snapshot);
+  return !!place && (place.app === "sikarugir" || snapshot.bottles !== null);
 }
 
 /**
@@ -206,7 +204,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 const plays = (count: number) => `Played ${count} ${count === 1 ? "time" : "times"}`;
 
 /** What starts the game, as shown beside Play. */
-function runsWith(game: Game, launches: readonly Launch[], bottle: string | null) {
+function runsWith(game: Game, launches: readonly Launch[], place: WindowsPlace | null) {
   if (game.steam) return `Steam · ${game.steam.bottle}`;
   if (steamApp(game)) return "Steam · macOS";
   switch (gameKind(game)) {
@@ -218,7 +216,8 @@ function runsWith(game: Game, launches: readonly Launch[], bottle: string | null
       // The release a Ren'Py game needs is only known once it has launched.
       return launches.find((launch) => launch.runtime.startsWith("Ren'Py"))?.runtime ?? "Ren'Py";
     case "windows":
-      return bottle ? `CrossOver · ${bottle}` : "CrossOver";
+      if (!place) return "CrossOver or Sikarugir";
+      return `${place.app === "sikarugir" ? "Sikarugir" : "CrossOver"} · ${place.name}`;
     case "nwjs":
       return game.runtime ? `NW.js ${game.runtime}` : "No runtime";
   }
@@ -269,7 +268,13 @@ export function GamePage({
     if (next !== savedFlags) void save({ flags: next });
   };
   const [runtime, saveRuntime] = useSaved(game.runtime, (next) => save({ runtime: next }));
-  const [bottle, changeBottle] = useSaved(game.bottle ?? null, (next) => save({ bottle: next }));
+  // The game's own bottle or wrapper; null runs it where the library's default says.
+  const [ownPlace, changeOwnPlace] = useSaved(runsIn(game, {}), (next) =>
+    save({
+      bottle: next?.app === "crossover" ? next.name : null,
+      wrapper: next?.app === "sikarugir" ? next.name : null,
+    }),
+  );
   const [highResolution, changeHighResolution] = useSaved(!!game.highResolution, (on) =>
     save({ highResolution: on }),
   );
@@ -311,7 +316,8 @@ export function GamePage({
   const fallback = runtimes.find(
     (item) => game.runtime && compareVersions(item.version, game.runtime) < 0,
   );
-  const activeBottle = bottleOf(game, snapshot);
+  const place = runsIn(game, snapshot);
+  const defaultPlace = runsIn({}, snapshot);
   const terminal =
     snapshot.terminals.find((item) => item.id === snapshot.terminal) ?? snapshot.terminals[0];
   const knownTags = tagCounts(snapshot.games).map(([tag]) => tag);
@@ -501,7 +507,7 @@ export function GamePage({
           </Fact>
           <Fact label="Runs with">
             <span className="flex items-center gap-2">
-              {runsWith(game, launches, activeBottle)}
+              {runsWith(game, launches, place)}
               {crossover && <CrossoverStars name={game.name} />}
             </span>
           </Fact>
@@ -661,19 +667,21 @@ export function GamePage({
                 </AlertDescription>
               </Alert>
             )}
-            {windows && (snapshot.bottles === null || !activeBottle) && (
+            {windows && !playable(game, snapshot) && !missing && (
               <Alert>
                 <AlertTitle>
-                  {snapshot.bottles === null
+                  {place
                     ? "CrossOver is not installed"
-                    : "Choose a CrossOver bottle"}
+                    : snapshot.bottles === null && !snapshot.wrappers.length
+                      ? "Install CrossOver or Sikarugir"
+                      : "Choose where Windows games run"}
                 </AlertTitle>
                 <AlertDescription>
-                  {snapshot.bottles === null ? (
-                    "Windows games run through CrossOver in /Applications."
+                  {place || (snapshot.bottles === null && !snapshot.wrappers.length) ? (
+                    <WindowsHelp />
                   ) : (
                     <button className="underline underline-offset-3" onClick={onSettings}>
-                      Pick a default bottle in Settings
+                      Pick a bottle or wrapper in Settings
                     </button>
                   )}
                 </AlertDescription>
@@ -794,55 +802,34 @@ export function GamePage({
                     </Note>
                   ) : (
                     <Field
-                      label="CrossOver bottle"
-                      hint="Runs like CrossOver's Run Command. Nothing is installed in the bottle."
+                      label="Runs in"
+                      hint="Aperto runs the game's .exe directly, without installing anything in the bottle or wrapper."
                     >
-                      <Select
-                        value={bottle}
-                        disabled={running || snapshot.bottles === null}
-                        onValueChange={(value) => changeBottle(value as string | null)}
-                        items={[
-                          {
-                            value: null,
-                            label: snapshot.defaultBottle
-                              ? `Default (${snapshot.defaultBottle})`
-                              : "Default",
-                          },
-                          ...(snapshot.bottles ?? []).map((item) => ({ value: item, label: item })),
-                        ]}
-                      >
-                        <SelectTrigger className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={null}>
-                            {snapshot.defaultBottle
-                              ? `Default (${snapshot.defaultBottle})`
-                              : "Default"}
-                          </SelectItem>
-                          {(snapshot.bottles ?? []).map((item) => (
-                            <SelectItem key={item} value={item}>
-                              {item}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                      <WindowsPlacePicker
+                        snapshot={snapshot}
+                        value={ownPlace}
+                        empty={defaultPlace ? `Default (${defaultPlace.name})` : "Default"}
+                        disabled={running}
+                        onChange={changeOwnPlace}
+                      />
                     </Field>
                   )}
-                  <Field
-                    label="High resolution"
-                    htmlFor="game-high-resolution"
-                    hint="Sharp on Retina displays, but slower in demanding games. CrossOver applies it to the whole bottle, so Aperto switches the bottle when this game starts."
-                  >
-                    <div className="flex min-h-8 items-center">
-                      <Switch
-                        id="game-high-resolution"
-                        checked={highResolution}
-                        disabled={running}
-                        onCheckedChange={changeHighResolution}
-                      />
-                    </div>
-                  </Field>
+                  {place?.app !== "sikarugir" && (
+                    <Field
+                      label="High resolution"
+                      htmlFor="game-high-resolution"
+                      hint="Sharp on Retina displays, but slower in demanding games. CrossOver applies it to the whole bottle, so Aperto switches the bottle when this game starts."
+                    >
+                      <div className="flex min-h-8 items-center">
+                        <Switch
+                          id="game-high-resolution"
+                          checked={highResolution}
+                          disabled={running}
+                          onCheckedChange={changeHighResolution}
+                        />
+                      </div>
+                    </Field>
+                  )}
                 </>
               ) : nwjs ? (
                 <Field
@@ -1050,7 +1037,10 @@ export function GamePage({
                   <TraceCollapsibleContent className="flex flex-col gap-2 text-xs">
                     <p>
                       {windows
-                        ? `CrossOver bottle ${launch.runtime}`
+                        ? // Steam and Sikarugir launches name their app; older ones only the bottle.
+                          launch.runtime.includes(" · ")
+                          ? launch.runtime
+                          : `CrossOver bottle ${launch.runtime}`
                         : nwjs
                           ? `NW.js ${launch.runtime}`
                           : "macOS"}

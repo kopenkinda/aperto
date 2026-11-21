@@ -40,6 +40,7 @@ import {
   type StoreSite,
   type Release,
   type Snapshot,
+  runsIn,
 } from "./model";
 import { request, useTask } from "./desktop";
 import { Field, Section } from "@/components/settings";
@@ -48,6 +49,7 @@ import { AgentLogo, SiteLogo } from "@/components/logos";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { TagManager } from "@/components/TagManager";
+import { WindowsHelp, WindowsPlacePicker } from "@/components/WindowsPlacePicker";
 
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 /** "5 minutes ago", "yesterday". */
@@ -468,39 +470,30 @@ export function Settings({
             <>
               <Section title="Apps">
                 <Field
-                  label="CrossOver bottle"
-                  hint="Windows games run in this bottle unless a game picks another. Aperto runs the game's .exe directly, like Run Command, without installing anything in the bottle."
+                  label="Windows games"
+                  hint={
+                    snapshot.bottles === null && !snapshot.wrappers.length ? (
+                      <WindowsHelp />
+                    ) : (
+                      "Run in this CrossOver bottle or Sikarugir wrapper unless a game picks another. Aperto runs the game's .exe directly, without installing anything in it."
+                    )
+                  }
                 >
-                  {snapshot.bottles === null ? (
-                    <p className="leading-8 text-muted-foreground">
-                      CrossOver was not found in /Applications.
-                    </p>
-                  ) : (
-                    <Select
-                      value={snapshot.defaultBottle ?? null}
-                      onValueChange={(value) =>
-                        void run(() =>
-                          request({ action: "setDefaultBottle", bottle: value as string | null }),
-                        )
-                      }
-                      items={[
-                        { value: null, label: "No default bottle" },
-                        ...snapshot.bottles.map((item) => ({ value: item, label: item })),
-                      ]}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={null}>No default bottle</SelectItem>
-                        {snapshot.bottles.map((item) => (
-                          <SelectItem key={item} value={item}>
-                            {item}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
+                  <WindowsPlacePicker
+                    snapshot={snapshot}
+                    value={runsIn({}, snapshot)}
+                    empty="Nowhere chosen"
+                    disabled={snapshot.bottles === null && !snapshot.wrappers.length}
+                    onChange={(place) =>
+                      void run(() =>
+                        request({
+                          action: "setDefaultBottle",
+                          bottle: place?.app === "crossover" ? place.name : null,
+                          wrapper: place?.app === "sikarugir" ? place.name : null,
+                        }),
+                      )
+                    }
+                  />
                 </Field>
                 <Field
                   label="Coding agents"
