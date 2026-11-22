@@ -222,6 +222,52 @@ export async function setRetinaMode(bottle: string, on: boolean) {
   });
 }
 
+/**
+ * The names a bottle's Windows programs have for a Mac folder, one for each drive letter that
+ * holds it, as in `y:\tmp\game\`.
+ */
+async function windowsFolders(bottle: string, folder: string) {
+  const drives = path.join(bottlesDirectory, bottle, "dosdevices");
+  const names: string[] = [];
+  for (const letter of await readdir(drives).catch(() => [] as string[])) {
+    if (!/^[a-z]:$/.test(letter)) continue;
+    const drive = await realpath(path.join(drives, letter)).catch(() => null);
+    const inside = drive === null ? [] : path.relative(drive, folder).split(path.sep);
+    if (inside[0] && inside[0] !== "..") names.push(`${letter}\\${inside.join("\\")}\\`);
+  }
+  return names;
+}
+
+/**
+ * The processes in `ps -axo pid=,command=` output that are Windows programs in one of the
+ * folders. Wine shows a Windows program under its Windows path, in whatever case it was given.
+ */
+export function programsIn(processes: string, folders: readonly string[]): number[] {
+  const pids: number[] = [];
+  for (const line of processes.split("\n")) {
+    const [, pid, command] = /^\s*(\d+)\s+"?(.*)/.exec(line.toLowerCase()) ?? [];
+    if (command && folders.some((folder) => command.startsWith(folder.toLowerCase())))
+      pids.push(Number(pid));
+  }
+  return pids;
+}
+
+/**
+ * Ends the Windows programs running from a folder by ending their Mac processes. Asking Wine to
+ * end them, as `taskkill.exe` does, does nothing when the game hangs or the bottle's Wine server
+ * has died.
+ */
+export async function endProgramsIn(bottle: string, folder: string) {
+  const folders = await windowsFolders(bottle, folder);
+  const { stdout } = await execute("/bin/ps", ["-axo", "pid=,command="]);
+  for (const pid of programsIn(stdout, folders))
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // It ended on its own.
+    }
+}
+
 /** Where Sikarugir Creator puts the wrappers it makes. */
 const wrappersDirectory = path.join(homedir(), "Applications", "Sikarugir");
 const wrapperPath = (name: string) => path.join(wrappersDirectory, `${name}.app`);

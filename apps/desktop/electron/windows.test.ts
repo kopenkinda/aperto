@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { steamValues, wrapperEnvironment } from "./windows";
+import { programsIn, steamValues, wrapperEnvironment } from "./windows";
 
 describe("Steam manifests", () => {
   it("reads app manifests and library folders, including Windows paths", () => {
@@ -13,6 +13,21 @@ describe("Steam manifests", () => {
       '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"C:\\\\Program Files (x86)\\\\Steam"\n\t}\n\t"1"\n\t{\n\t\t"path"\t\t"D:\\\\SteamLibrary"\n\t}\n}\n',
     );
     expect(folders.get("path")).toEqual(["C:\\Program Files (x86)\\Steam", "D:\\SteamLibrary"]);
+  });
+});
+
+describe("Windows programs", () => {
+  it("finds the processes running from a game's folder, under any of its drive letters", () => {
+    const processes = [
+      "  812 /Applications/CrossOver.app/winewrapper.exe --run -- /Users/dk/Games/My Game/Game.exe",
+      "  901 Y:\\Games\\My Game\\Game.exe ",
+      "  902 Y:\\Games\\My Game\\UnityCrashHandler64.exe --attach 316 549064704",
+      "  903 Y:\\Games\\My Game 2\\Game.exe",
+      "  904 C:\\windows\\system32\\services.exe",
+    ].join("\n");
+    expect(
+      programsIn(processes, ["y:\\Games\\My Game\\", "z:\\Users\\dk\\Games\\My Game\\"]),
+    ).toEqual([901, 902]);
   });
 });
 

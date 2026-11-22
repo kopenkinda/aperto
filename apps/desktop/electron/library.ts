@@ -104,6 +104,7 @@ import {
   bottleSteamClients,
   bottlesDirectory,
   crossoverWine,
+  endProgramsIn,
   listBottles,
   listWrappers,
   setRetinaMode,
@@ -2140,13 +2141,12 @@ export class DesktopLibrary {
         wineArgs(bottle, ["--workdir", game.root, executable, ...game.flags], "game"),
         {
           place,
-          // CrossOver's launcher waits on the Windows process; end that process in the bottle.
+          // CrossOver's launcher waits on the game through Wine, which is forever once the
+          // bottle's Wine server has died, so the launcher is ended along with the game.
           stop: (child) =>
-            spawn(
-              crossoverWine,
-              wineArgs(bottle, ["taskkill.exe", "/F", "/IM", path.basename(executable)], "tool"),
-              { stdio: "ignore" },
-            ).on("error", () => child.kill("SIGTERM")),
+            void endProgramsIn(bottle, game.root)
+              .catch((error: unknown) => console.error("Could not end the game:", error))
+              .then(() => child.kill("SIGKILL")),
         },
       );
     }
@@ -2242,7 +2242,10 @@ export class DesktopLibrary {
     child.on("error", (error) => {
       errorMessage = message(error);
     });
-    child.once("close", async (exited, signal) => {
+    let finished = false;
+    const finish = async (exited: number | null, signal: NodeJS.Signals | null) => {
+      if (finished) return;
+      finished = true;
       this.running.delete(game.id);
       const code = options.exitCode && exited === 0 ? await options.exitCode() : exited;
       const outcome = session.stopped
@@ -2256,7 +2259,12 @@ export class DesktopLibrary {
           ? `Process ended with ${signal}.`
           : `Process exited with code ${code ?? "unknown"}.`);
       this.finishLaunch(id, outcome, detail, log);
-    });
+    };
+    // `close` follows the process's exit once its output ends, and comes alone when it could not
+    // start. What a game started can hold its output open long after, as a bottle's Wine server
+    // and services do until the bottle shuts down, so the log gets a second and no longer.
+    child.once("close", finish);
+    child.once("exit", (exited, signal) => setTimeout(() => void finish(exited, signal), 1000));
     await new Promise<void>((resolve, reject) => {
       child.once("spawn", resolve);
       child.once("error", reject);
