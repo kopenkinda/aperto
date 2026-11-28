@@ -12,8 +12,9 @@ const execute = promisify(execFile);
 // Executables that ship next to a game but are not the game.
 const helpers =
   /(?:^|[ _.-])(?:unins\d*|uninstall(?:er)?|setup|install(?:er)?|redist|vc_?redist\w*|dxsetup|dxwebsetup|crashhandler\w*|unitycrashhandler\w*|crashpad\w*|crashreport\w*|notification_helper|steamerrorreporter\w*|ue4prereqsetup\w*|uecrashreport\w*|python\w*|pythonw|zsync\w*|dotnet\w*|oalinst|7z\w*|unrar|winrar)(?=$|[ _.-])/i;
-// Installer archives sit beside a setup program, as in `Game Installer-1.bin`.
-const installerParts = /\.(?:bin|cab|msi)$/i;
+// Installer archives sit beside a setup program, as in `Game Installer-1.bin`. Only numbered parts
+// count, since Electron and other Chromium games ship `snapshot_blob.bin` beside their executable.
+const installerParts = /(?:-\d+\.bin|\.cab|\.msi)$/i;
 
 async function isFile(file: string) {
   return stat(file).then(

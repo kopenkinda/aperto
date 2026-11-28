@@ -366,6 +366,11 @@ describe("Windows games", () => {
       "Kenzen 3 Installer.exe": "x",
       "Kenzen 3 Installer-1.bin": "",
     });
+    await writeFiles(path.join(shelf, "Lantern Bay"), {
+      "Lantern Bay.exe": "x",
+      "snapshot_blob.bin": "",
+      "v8_context_snapshot.bin": "",
+    });
     // An NW.js game that also ships a Windows Game.exe stays an NW.js game.
     await writeGame(path.join(shelf, "Hybrid"), { gameTitle: "Hybrid Tale" });
     await writeFile(path.join(shelf, "Hybrid", "Game.exe"), "x");
@@ -375,6 +380,7 @@ describe("Windows games", () => {
     expect(Object.keys(games).sort()).toEqual([
       "Ember Road",
       "Hybrid Tale",
+      "Lantern Bay",
       "Part-Time Witch v1.2",
     ]);
     expect(games["Part-Time Witch v1.2"]).toMatchObject({ kind: "windows", runtime: null });
