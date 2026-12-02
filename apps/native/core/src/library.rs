@@ -64,13 +64,16 @@ pub fn update_game(core: &Aperto, id: &str, changes: GameChanges) -> Result<()> 
     if changes.sandbox.is_some() && !kind.sandboxable() {
         bail!("Aperto cannot sandbox this kind of game.");
     }
-    let chosen = |place: &Option<Option<String>>| place.as_ref().is_some_and(|place| place.as_deref().is_some_and(|name| !name.is_empty()));
+    let chosen = |place: &Option<Option<String>>| {
+        place.as_ref().is_some_and(|place| place.as_deref().is_some_and(|name| !name.is_empty()))
+    };
     if changes.bottle.is_some() || changes.wrapper.is_some() || changes.high_resolution.is_some() {
         if kind != Kind::Windows {
             bail!("Only Windows games run in a bottle.");
         }
         if let Some(steam) = &game.steam
-            && (changes.bottle.as_ref().is_some_and(|bottle| bottle.as_deref() != Some(steam.bottle.as_str())) || chosen(&changes.wrapper))
+            && (changes.bottle.as_ref().is_some_and(|bottle| bottle.as_deref() != Some(steam.bottle.as_str()))
+                || chosen(&changes.wrapper))
         {
             bail!("A Steam game runs in the bottle Steam installed it in.");
         }
@@ -89,7 +92,8 @@ pub fn update_game(core: &Aperto, id: &str, changes: GameChanges) -> Result<()> 
             {
                 let data = owned_path(&core.data_dir, "browser-data", id)?;
                 if data.exists() {
-                    let backup = owned_path(&core.data_dir, "browser-data-backups", id)?.join(uuid::Uuid::new_v4().to_string());
+                    let backup =
+                        owned_path(&core.data_dir, "browser-data-backups", id)?.join(uuid::Uuid::new_v4().to_string());
                     copy_folder(&data, &backup).context("The browser data could not be backed up.")?;
                 }
             }
@@ -223,17 +227,17 @@ pub fn folder_to_trash(core: &Aperto, id: &str) -> Result<PathBuf> {
 fn trash_target(core: &Aperto, game: &model::Game) -> Result<PathBuf> {
     // Game folders are stored resolved, so the games folder is compared resolved too.
     let library = core.library();
-    let top = library
-        .games_folder
-        .as_ref()
-        .map(|setting| fs::canonicalize(setting).map(|top| top.to_string_lossy().into_owned()).unwrap_or(setting.clone()));
+    let top = library.games_folder.as_ref().map(|setting| {
+        fs::canonicalize(setting).map(|top| top.to_string_lossy().into_owned()).unwrap_or(setting.clone())
+    });
     let mut target = PathBuf::from(&game.folder);
     while let Some(top) = &top
         && let Some(parent) = target.parent().map(|parent| parent.to_string_lossy().into_owned())
         && within(&parent, top)
         && &parent != top
     {
-        let siblings = fs::read_dir(&parent).map(|entries| entries.flatten().filter(|entry| entry.file_name() != ".DS_Store").count());
+        let siblings = fs::read_dir(&parent)
+            .map(|entries| entries.flatten().filter(|entry| entry.file_name() != ".DS_Store").count());
         if siblings.ok() != Some(1) {
             break;
         }
@@ -313,10 +317,11 @@ pub fn clean_up(core: &Aperto) -> Result<()> {
     for category in GAME_DATA {
         for entry in fs::read_dir(core.data_dir.join(category)).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if ID.is_match(&name) && !known.contains(&name) {
-                if let Err(error) = remove_all(&entry.path()) {
-                    log::warn!("Could not delete leftover game data: {error}");
-                }
+            if ID.is_match(&name)
+                && !known.contains(&name)
+                && let Err(error) = remove_all(&entry.path())
+            {
+                log::warn!("Could not delete leftover game data: {error}");
             }
         }
     }
@@ -378,7 +383,12 @@ mod tests {
 
     fn removed_games(core: &Aperto) -> Vec<String> {
         let library = core.library();
-        library.games.iter().filter(|game| game.removed && Path::new(&game.root).exists()).map(|game| game.id.clone()).collect()
+        library
+            .games
+            .iter()
+            .filter(|game| game.removed && Path::new(&game.root).exists())
+            .map(|game| game.id.clone())
+            .collect()
     }
 
     #[test]
@@ -400,7 +410,10 @@ mod tests {
         assert_eq!(import(&core, &folder).id, game.id);
         assert_eq!(fs::read_to_string(browser_data.join("save.json")).unwrap(), "save");
         let reopened = Aperto::open(&dir.path().join("data")).unwrap().library();
-        assert_eq!((reopened.games[0].tags.clone(), reopened.games[0].is_favorite()), (vec!["adventure".to_string()], true));
+        assert_eq!(
+            (reopened.games[0].tags.clone(), reopened.games[0].is_favorite()),
+            (vec!["adventure".to_string()], true)
+        );
     }
 
     #[test]
@@ -410,7 +423,7 @@ mod tests {
         let game = import(&core, &base.join("The Quiet Valley"));
         set_tags(&core, &game.id, &["rpg".into()]).unwrap();
         remove(&core, &game.id, false, false).unwrap();
-        assert_eq!(removed_games(&core), [game.id.clone()]);
+        assert_eq!(removed_games(&core), std::slice::from_ref(&game.id));
         restore_game(&core, &game.id).unwrap();
         assert_eq!(core.game(&game.id).unwrap().tags, ["rpg"]);
         assert_eq!(removed_games(&core), Vec::<String>::new());
@@ -498,7 +511,10 @@ mod tests {
         let runtime = GameChanges { runtime: Some(None), ..Default::default() };
         assert_eq!(update_game(&core, &game.id, runtime).unwrap_err().to_string(), "Only NW.js games use a runtime.");
         let bottle = GameChanges { bottle: Some(Some("Steam".into())), ..Default::default() };
-        assert_eq!(update_game(&core, &game.id, bottle).unwrap_err().to_string(), "Only Windows games run in a bottle.");
+        assert_eq!(
+            update_game(&core, &game.id, bottle).unwrap_err().to_string(),
+            "Only Windows games run in a bottle."
+        );
         assert_eq!(core.game(&game.id).unwrap().flags, ["-screen-fullscreen", "0", "-popupwindow"]);
     }
 }

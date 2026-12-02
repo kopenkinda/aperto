@@ -14,6 +14,7 @@ use aperto_core::scan::archives::ArchivedEntry;
 use aperto_core::{Aperto, Snapshot};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -21,7 +22,6 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, VirtualListScrollHandle, v_virtual_list};
-use gpui_kit::component::Disableable as _;
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,9 +46,16 @@ pub fn archive_selection(entry: &ArchivedEntry) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
-    Heading { label: &'static str, count: usize, first: bool },
+    Heading {
+        label: &'static str,
+        count: usize,
+        first: bool,
+    },
     /// `index` into the snapshot's games; `position` among the listed games (the row id).
-    Game { index: usize, position: usize },
+    Game {
+        index: usize,
+        position: usize,
+    },
     /// Index into the snapshot's archives.
     Archive(usize),
 }
@@ -135,8 +142,14 @@ impl Sidebar {
         let search = state.search.clone();
         // Folders that are gone take no space, and there is nothing to measure without any.
         let missing: std::collections::HashSet<&str> = state.snapshot.missing.iter().map(String::as_str).collect();
-        let mut folders: Vec<&str> =
-            state.snapshot.library.games.iter().filter(|game| !missing.contains(game.id.as_str())).map(|game| game.folder.as_str()).collect();
+        let mut folders: Vec<&str> = state
+            .snapshot
+            .library
+            .games
+            .iter()
+            .filter(|game| !missing.contains(game.id.as_str()))
+            .map(|game| game.folder.as_str())
+            .collect();
         folders.sort_unstable();
         let key = folders.join("\n");
         let archives: Vec<PathBuf> = state.snapshot.archives.iter().map(|entry| entry.path.clone()).collect();
@@ -167,7 +180,9 @@ impl Sidebar {
             return;
         }
         let key = self.size_key.clone();
-        let task = self.state.update(cx, |state, cx| state.command(cx, |core| aperto_core::launch::components::library_size(core)));
+        let task = self
+            .state
+            .update(cx, |state, cx| state.command(cx, |core| aperto_core::launch::components::library_size(core)));
         cx.spawn(async move |this, cx| {
             let size = task.await.ok();
             this.update(cx, |this, cx| {
@@ -208,7 +223,11 @@ impl Sidebar {
         .detach();
     }
 
-    fn act(&mut self, cx: &mut Context<Self>, work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<()> + Send + 'static) {
+    fn act(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<()> + Send + 'static,
+    ) {
         self.run(cx, work, |_, (), _| {});
     }
 
@@ -225,7 +244,7 @@ impl Sidebar {
     fn toggle(&mut self, id: String, via: Via, cx: &mut Context<Self>) {
         let snapshot = &self.state.read(cx).snapshot;
         let Some(game) = snapshot.game(&id) else { return };
-        if snapshot.is_running(&id) {
+        if snapshot.is_active(&id) {
             self.act(cx, move |core| aperto_core::launch::stop(core, &id));
         } else if playable(game, snapshot) {
             self.act(cx, move |core| aperto_core::launch::launch(core, &id, via));
@@ -238,7 +257,12 @@ impl Sidebar {
 
     /// "Choose folder": the games folder, then a requested scan.
     pub fn choose_games_folder(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(folder) = paths.into_iter().next() else { return };
@@ -267,7 +291,7 @@ impl Sidebar {
             state.core.as_ref().map(|core| core.data_dir.clone())
         });
         if let Some(data_dir) = data_dir {
-            crate::ui::main_window::prefs::update(&data_dir, |prefs| prefs.sort = sort);
+            crate::prefs::update(&data_dir, |prefs| prefs.sort = sort);
         }
     }
 
@@ -275,7 +299,12 @@ impl Sidebar {
         self.state.read(cx).core.as_ref().map(|core| core.data_dir.clone())
     }
 
-    fn render_rows(&mut self, range: std::ops::Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let rows = self.rows.clone();
         let data_dir = self.data_dir(cx);
         let state = self.state.read(cx);
@@ -299,7 +328,9 @@ impl Sidebar {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
                     .child(label)
-                    .child(div().font_weight(FontWeight::NORMAL).font_features(common::tabular()).child(count.to_string()))
+                    .child(
+                        div().font_weight(FontWeight::NORMAL).font_features(common::tabular()).child(count.to_string()),
+                    )
                     .into_any_element(),
                 Row::Game { index, position } => {
                     let game = &snapshot.library.games[index];
@@ -317,11 +348,20 @@ impl Sidebar {
         elements
     }
 
-    fn game_row(&self, game: &model::Game, position: usize, selected: bool, snapshot: &Snapshot, data_dir: Option<&Path>, cx: &Context<Self>) -> impl IntoElement {
+    fn game_row(
+        &self,
+        game: &model::Game,
+        position: usize,
+        selected: bool,
+        snapshot: &Snapshot,
+        data_dir: Option<&Path>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let running = snapshot.is_running(&game.id);
         let missing = snapshot.is_missing(&game.id);
-        let tip: SharedString = format!("{}\nDouble-click to {}", game.name, if running { "stop" } else { "play" }).into();
+        let tip: SharedString =
+            format!("{}\nDouble-click to {}", game.name, if running { "stop" } else { "play" }).into();
         let id = game.id.clone();
         let weak = cx.entity().downgrade();
         div()
@@ -341,7 +381,7 @@ impl Sidebar {
             .hover(|style| style.bg(theme.sidebar_accent))
             .child(row_tile(game, data_dir, cx))
             .child(div().flex_1().min_w_0().truncate().child(game.name.clone()))
-            .when_some(model::update_available(game).then(|| game.update.as_ref()).flatten(), |row, update| {
+            .when_some(model::update_available(game).then_some(game.update.as_ref()).flatten(), |row, update| {
                 let label: SharedString = format!("Update available: {}", update.latest).into();
                 row.child(
                     div()
@@ -418,13 +458,22 @@ impl Sidebar {
                             .id("search-field")
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.search).id("search").prefix(common::icon(Lucide::Search, 16.).text_color(muted)))
-                            .tooltip(|window, cx| Tooltip::new("Search names, or tags with tag:horror or tag:\"rpg maker\"").build(window, cx)),
+                            .child(
+                                Input::new(&self.search)
+                                    .id("search")
+                                    .prefix(common::icon(Lucide::Search, 16.).text_color(muted)),
+                            )
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Search names, or tags with tag:horror or tag:\"rpg maker\"")
+                                    .build(window, cx)
+                            }),
                     )
                     .child(self.tag_filter(&filters, cx))
                     .child(self.sort_and_filter(&filters, cx)),
             )
-            .when(!chip_elements.is_empty(), |this| this.child(div().mt_2().flex().flex_wrap().gap_1().children(chip_elements)))
+            .when(!chip_elements.is_empty(), |this| {
+                this.child(div().mt_2().flex().flex_wrap().gap_1().children(chip_elements))
+            })
             .into_any_element()
     }
 
@@ -470,7 +519,11 @@ impl Sidebar {
                         Button::new("sort-filter-trigger")
                             .icon(Lucide::SlidersHorizontal)
                             .map(|button| if count > 0 { button.secondary() } else { button.outline() })
-                            .accessibility_label(if count > 0 { format!("Sort and filter, {count} filters on") } else { "Sort and filter".into() })
+                            .accessibility_label(if count > 0 {
+                                format!("Sort and filter, {count} filters on")
+                            } else {
+                                "Sort and filter".into()
+                            })
                             .tooltip("Sort and filter"),
                     )
                     .content(move |_, _, cx| {
@@ -488,7 +541,9 @@ impl Sidebar {
         let count = snapshot.library.games.len();
         let second: Option<(SharedString, bool)> = match snapshot.checking_updates {
             // Never "N+1 of N" when a snapshot arrives with every game checked.
-            Some((checked, total)) => Some((format!("Checking updates {} of {total}", (checked + 1).min(total)).into(), false)),
+            Some((checked, total)) => {
+                Some((format!("Checking updates {} of {total}", (checked + 1).min(total)).into(), false))
+            }
             None => self.library_size.filter(|_| count > 0).map(|bytes| (model::format_size(bytes).into(), true)),
         };
         let scanning = snapshot.scanning;
@@ -524,7 +579,11 @@ impl Sidebar {
                                         .text_color(theme.muted_foreground.opacity(0.7))
                                         .font_features(common::tabular())
                                         .child(text)
-                                        .when(size, |this| this.tooltip(|window, cx| Tooltip::new("Space the games' folders take on disk").build(window, cx))),
+                                        .when(size, |this| {
+                                            this.tooltip(|window, cx| {
+                                                Tooltip::new("Space the games' folders take on disk").build(window, cx)
+                                            })
+                                        }),
                                 )
                             }),
                     ),
@@ -582,7 +641,8 @@ impl Render for Sidebar {
         let filtering = !state.filters.is_empty();
         let toolbar = self.render_toolbar(cx);
         let footer = self.render_footer(cx);
-        let list = v_virtual_list(cx.entity(), "games", self.sizes.clone(), Self::render_rows).track_scroll(&self.scroll);
+        let list =
+            v_virtual_list(cx.entity(), "games", self.sizes.clone(), Self::render_rows).track_scroll(&self.scroll);
         div()
             .id("sidebar")
             .w(px(256.))
@@ -630,7 +690,9 @@ impl Render for Sidebar {
                                             .outline()
                                             .xsmall()
                                             .label("Clear filters")
-                                            .on_click(cx.listener(|this, _, _, cx| this.change_filters(cx, |filters| *filters = Filters::default()))),
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.change_filters(cx, |filters| *filters = Filters::default())
+                                            })),
                                     )
                                 }),
                         )
@@ -643,7 +705,8 @@ impl Render for Sidebar {
 /// The list rows: games (favorites first, headings when both kinds show), then archives.
 fn rows(state: &AppState) -> (Vec<Row>, usize) {
     let snapshot = &state.snapshot;
-    let index: HashMap<&str, usize> = snapshot.library.games.iter().enumerate().map(|(index, game)| (game.id.as_str(), index)).collect();
+    let index: HashMap<&str, usize> =
+        snapshot.library.games.iter().enumerate().map(|(index, game)| (game.id.as_str(), index)).collect();
     let visible = state.visible_games();
     let favorites = visible.iter().filter(|game| game.is_favorite()).count();
     let headings = favorites > 0 && favorites < visible.len();
@@ -663,7 +726,9 @@ fn rows(state: &AppState) -> (Vec<Row>, usize) {
         .archives
         .iter()
         .enumerate()
-        .filter(|(_, entry)| state.filters.is_empty() && query.tags.is_empty() && entry.name.to_lowercase().contains(&query.name))
+        .filter(|(_, entry)| {
+            state.filters.is_empty() && query.tags.is_empty() && entry.name.to_lowercase().contains(&query.name)
+        })
         .map(|(index, _)| index)
         .collect();
     if !archives.is_empty() {
@@ -676,10 +741,22 @@ fn rows(state: &AppState) -> (Vec<Row>, usize) {
 /// The 24px list icon: the artwork cropped, else the name's first letter.
 fn row_tile(game: &model::Game, data_dir: Option<&Path>, cx: &App) -> Div {
     let theme = cx.theme();
-    let tile = div().size_6().flex_shrink_0().rounded(px(4.)).overflow_hidden().bg(theme.muted).flex().items_center().justify_center();
+    let tile = div()
+        .size_6()
+        .flex_shrink_0()
+        .rounded(px(4.))
+        .overflow_hidden()
+        .bg(theme.muted)
+        .flex()
+        .items_center()
+        .justify_center();
     match common::image_file(game, model::Slot::Icon, data_dir) {
         Some(file) => tile.child(img(file).size_full().object_fit(ObjectFit::Cover)),
-        None => tile.text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(first_letter(&game.name)),
+        None => tile
+            .text_size(px(10.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted_foreground)
+            .child(first_letter(&game.name)),
     }
 }
 
@@ -687,7 +764,13 @@ pub fn first_letter(name: &str) -> String {
     name.chars().next().map(|letter| letter.to_uppercase().collect()).unwrap_or_default()
 }
 
-fn archive_row(entry: &ArchivedEntry, index: usize, selected: bool, size: u64, cx: &Context<Sidebar>) -> impl IntoElement {
+fn archive_row(
+    entry: &ArchivedEntry,
+    index: usize,
+    selected: bool,
+    size: u64,
+    cx: &Context<Sidebar>,
+) -> impl IntoElement {
     let theme = cx.theme();
     let selection = archive_selection(entry);
     div()
@@ -716,12 +799,25 @@ fn archive_row(entry: &ArchivedEntry, index: usize, selected: bool, size: u64, c
                 .child(common::icon(Lucide::Archive, 14.).text_color(theme.muted_foreground)),
         )
         .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
-        .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).font_features(common::tabular()).child(model::format_size(size)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .font_features(common::tabular())
+                .child(model::format_size(size)),
+        )
         .on_click(cx.listener(move |this, _, _, cx| this.select(selection.clone(), cx)))
 }
 
 /// The right-click menu for one game (built when it opens, from the current snapshot).
-fn game_menu(menu: PopupMenu, sidebar: &WeakEntity<Sidebar>, id: &str, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+fn game_menu(
+    menu: PopupMenu,
+    sidebar: &WeakEntity<Sidebar>,
+    id: &str,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let Some(this) = sidebar.upgrade() else { return menu };
     let snapshot = &this.read(cx).state.read(cx).snapshot;
     let Some(game) = snapshot.game(id) else { return menu };
@@ -736,10 +832,16 @@ fn game_menu(menu: PopupMenu, sidebar: &WeakEntity<Sidebar>, id: &str, window: &
     let mut menu = menu
         .min_w(px(224.))
         .item(
-            PopupMenuItem::new(if running { "Stop" } else if steam { "Play via Steam" } else { "Play" })
-                .icon(if running { Lucide::Square } else { Lucide::Play })
-                .disabled(!running && !playable)
-                .on_click(menu_action(sidebar, id, |this, id, _, cx| this.toggle(id, Via::Steam, cx))),
+            PopupMenuItem::new(if running {
+                "Stop"
+            } else if steam {
+                "Play via Steam"
+            } else {
+                "Play"
+            })
+            .icon(if running { Lucide::Square } else { Lucide::Play })
+            .disabled(!running && !playable)
+            .on_click(menu_action(sidebar, id, |this, id, _, cx| this.toggle(id, Via::Steam, cx))),
         )
         .when(steam && !running, |menu| {
             menu.item(
@@ -753,60 +855,81 @@ fn game_menu(menu: PopupMenu, sidebar: &WeakEntity<Sidebar>, id: &str, window: &
         .item(
             PopupMenuItem::new(if favorite { "Remove from Favorites" } else { "Add to Favorites" })
                 .icon(Lucide::Star)
-                .on_click(menu_action(sidebar, id, move |this, id, _, cx| this.act(cx, move |core| aperto_core::settings::set_favorite(core, &id, !favorite)))),
+                .on_click(menu_action(sidebar, id, move |this, id, _, cx| {
+                    this.act(cx, move |core| aperto_core::settings::set_favorite(core, &id, !favorite))
+                })),
         )
-        .item(PopupMenuItem::new("Show in Finder").icon(Lucide::FolderOpen).on_click(move |_, _, cx| cx.reveal_path(&root)))
+        .item(
+            PopupMenuItem::new("Show in Finder")
+                .icon(Lucide::FolderOpen)
+                .on_click(move |_, _, cx| cx.reveal_path(&root)),
+        )
         .when(terminal, |menu| {
-            menu.item(
-                PopupMenuItem::new("Open in Terminal")
-                    .icon(Lucide::SquareTerminal)
-                    .on_click(menu_action(sidebar, id, |this, id, _, cx| this.act(cx, move |core| aperto_core::launch::terminals::open_terminal(core, &id)))),
-            )
+            menu.item(PopupMenuItem::new("Open in Terminal").icon(Lucide::SquareTerminal).on_click(menu_action(
+                sidebar,
+                id,
+                |this, id, _, cx| this.act(cx, move |core| aperto_core::launch::terminals::open_terminal(core, &id)),
+            )))
         });
     if !agents.is_empty() {
         let sidebar = sidebar.clone();
         let id = id.to_string();
-        menu = menu.submenu_with_icon(Some(Lucide::Bot.into()), "Open coding agent", window, cx, move |mut menu, _, _| {
-            for agent in &agents {
-                let (sidebar, id, agent_id, name) = (sidebar.clone(), id.clone(), agent.id.clone(), agent.name.clone());
-                let row = agent.id.clone();
-                menu = menu.item(
-                    PopupMenuItem::element(move |_, _| div().flex().items_center().gap_2().child(common::agent_logo(&row, 16.)).child(name.clone()))
+        menu =
+            menu.submenu_with_icon(Some(Lucide::Bot.into()), "Open coding agent", window, cx, move |mut menu, _, _| {
+                for agent in &agents {
+                    let (sidebar, id, agent_id, name) =
+                        (sidebar.clone(), id.clone(), agent.id.clone(), agent.name.clone());
+                    let row = agent.id.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div().flex().items_center().gap_2().child(common::agent_logo(&row, 16.)).child(name.clone())
+                        })
                         .accessibility_label(agent.name.clone())
                         .on_click(move |_, _, cx| {
                             let (id, agent) = (id.clone(), agent_id.clone());
                             sidebar
-                                .update(cx, |this, cx| this.act(cx, move |core| aperto_core::launch::agents::open_agent(core, &id, &agent, None)))
+                                .update(cx, |this, cx| {
+                                    this.act(cx, move |core| {
+                                        aperto_core::launch::agents::open_agent(core, &id, &agent, None)
+                                    })
+                                })
                                 .ok();
                         }),
-                );
-            }
-            menu
-        });
+                    );
+                }
+                menu
+            });
     }
     menu.separator()
-        .item(
-            PopupMenuItem::new("Create Shortcut").icon(Lucide::LayoutDashboard).on_click(menu_action(sidebar, id, |this, id, _, cx| {
-                this.run(cx, move |core| aperto_core::launch::shortcuts::create_shortcut(core, &id), |_, path, cx| cx.reveal_path(&path))
-            })),
-        )
+        .item(PopupMenuItem::new("Create Shortcut").icon(Lucide::LayoutDashboard).on_click(menu_action(
+            sidebar,
+            id,
+            |this, id, _, cx| {
+                this.run(
+                    cx,
+                    move |core| aperto_core::launch::shortcuts::create_shortcut(core, &id),
+                    |_, path, cx| cx.reveal_path(&path),
+                )
+            },
+        )))
         .item(PopupMenuItem::new("Copy Link").icon(Lucide::Link).on_click({
             let link = aperto_core::launch::shortcuts::play_link(id);
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
         }))
         .separator()
-        .item(
-            PopupMenuItem::new("Remove from Library…")
-                .icon(Lucide::X)
-                .disabled(running)
-                .on_click(menu_action(sidebar, id, |this, id, window, cx| this.request_delete(id, DeleteMode::Remove, window, cx))),
-        )
+        .item(PopupMenuItem::new("Remove from Library…").icon(Lucide::X).disabled(running).on_click(menu_action(
+            sidebar,
+            id,
+            |this, id, window, cx| this.request_delete(id, DeleteMode::Remove, window, cx),
+        )))
         .item(
             PopupMenuItem::new(if steam { "Uninstall in Steam…" } else { "Delete from Disk…" })
                 .icon(Lucide::Trash)
                 .danger()
                 .disabled(running)
-                .on_click(menu_action(sidebar, id, |this, id, window, cx| this.request_delete(id, DeleteMode::Trash, window, cx))),
+                .on_click(menu_action(sidebar, id, |this, id, window, cx| {
+                    this.request_delete(id, DeleteMode::Trash, window, cx)
+                })),
         )
 }
 
@@ -867,8 +990,14 @@ fn state_box(state: Option<bool>, cx: &App) -> Div {
     let theme = cx.theme();
     let base = div().size_4().flex_shrink_0().rounded(px(4.)).border_1().flex().items_center().justify_center();
     match state {
-        Some(true) => base.bg(theme.primary).border_color(theme.primary).child(common::icon(Lucide::Check, 12.).text_color(theme.primary_foreground)),
-        Some(false) => base.bg(tokens::destructive()).border_color(tokens::destructive()).child(common::icon(Lucide::Minus, 12.).text_color(theme.foreground)),
+        Some(true) => base
+            .bg(theme.primary)
+            .border_color(theme.primary)
+            .child(common::icon(Lucide::Check, 12.).text_color(theme.primary_foreground)),
+        Some(false) => base
+            .bg(tokens::destructive())
+            .border_color(tokens::destructive())
+            .child(common::icon(Lucide::Minus, 12.).text_color(theme.foreground)),
         None => base.border_color(tokens::input()).bg(tokens::input().opacity(0.3)),
     }
 }
@@ -946,26 +1075,35 @@ fn tag_filter_content(sidebar: &Entity<Sidebar>, query: &Entity<InputState>, cx:
         .flex_col()
         .gap_2()
         .child(Input::new(query).prefix(common::icon(Lucide::Search, 16.).text_color(theme.muted_foreground)))
-        .child(div().text_xs().text_color(theme.muted_foreground).child("Click once to show only games with a tag, again to hide them."))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Click once to show only games with a tag, again to hide them."),
+        )
         .child(
             div()
                 .id("tag-filter-list")
                 .max_h(px(320.))
                 .overflow_y_scroll()
                 .mx(px(-4.))
-                .when(rows.is_empty(), |this| this.child(div().px_1().py_1().text_xs().text_color(theme.muted_foreground).child(empty)))
+                .when(rows.is_empty(), |this| {
+                    this.child(div().px_1().py_1().text_xs().text_color(theme.muted_foreground).child(empty))
+                })
                 .children(rows),
         )
         .when(count > 0, |this| {
-            this.child(Button::new("clear-tag-filters").ghost().small().label("Clear tag filters").on_click(move |_, _, cx| {
-                weak.update(cx, |this, cx| {
-                    this.change_filters(cx, |filters| {
-                        filters.tags.clear();
-                        filters.excluded_tags.clear();
+            this.child(Button::new("clear-tag-filters").ghost().small().label("Clear tag filters").on_click(
+                move |_, _, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.change_filters(cx, |filters| {
+                            filters.tags.clear();
+                            filters.excluded_tags.clear();
+                        })
                     })
-                })
-                .ok();
-            }))
+                    .ok();
+                },
+            ))
         })
 }
 
@@ -986,9 +1124,24 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
     let theme = cx.theme();
     let state = sidebar.read(cx).state.read(cx);
     let (filters, sort) = (state.filters.clone(), state.sort);
-    let section = |title: &'static str| div().flex().flex_col().gap_1().child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(title));
+    let section = |title: &'static str| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(title))
+    };
     let row = |id: (&'static str, usize)| {
-        div().id(id).test_support().flex().items_center().gap_2().rounded(px(8.)).px_1().py_1().hover(|style| style.bg(theme.accent))
+        div()
+            .id(id)
+            .test_support()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(8.))
+            .px_1()
+            .py_1()
+            .hover(|style| style.bg(theme.accent))
     };
     let orders = SortOrder::ALL.into_iter().enumerate().map(|(index, order)| {
         let current = sort.order == order;
@@ -1012,7 +1165,8 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
             })
             // Choosing the current order again reverses it; another order starts in its default direction.
             .on_click(move |_, _, cx| {
-                weak.update(cx, |this, cx| this.change_sort(Sort { order, reversed: current && !sort.reversed }, cx)).ok();
+                weak.update(cx, |this, cx| this.change_sort(Sort { order, reversed: current && !sort.reversed }, cx))
+                    .ok();
             })
     });
     let kinds = Kind::FILTER_ORDER.into_iter().enumerate().map(|(index, kind)| {
@@ -1030,7 +1184,8 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
             .child(state_box(filters.statuses.contains(&status).then_some(true), cx))
             .child(div().flex_1().min_w_0().truncate().child(status.label()))
             .on_click(move |_, _, cx| {
-                weak.update(cx, |this, cx| this.change_filters(cx, |filters| toggle(&mut filters.statuses, status))).ok();
+                weak.update(cx, |this, cx| this.change_filters(cx, |filters| toggle(&mut filters.statuses, status)))
+                    .ok();
             })
     });
     let weak = sidebar.downgrade();
@@ -1043,9 +1198,11 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
         .child(section("Type").child(div().mx(px(-4.)).children(kinds)))
         .child(section("Status").child(div().mx(px(-4.)).children(statuses)))
         .when(filters.count() > 0, |this| {
-            this.child(Button::new("clear-all-filters").ghost().small().label("Clear filters").on_click(move |_, _, cx| {
-                weak.update(cx, |this, cx| this.change_filters(cx, |filters| *filters = Filters::default())).ok();
-            }))
+            this.child(Button::new("clear-all-filters").ghost().small().label("Clear filters").on_click(
+                move |_, _, cx| {
+                    weak.update(cx, |this, cx| this.change_filters(cx, |filters| *filters = Filters::default())).ok();
+                },
+            ))
         })
 }
 

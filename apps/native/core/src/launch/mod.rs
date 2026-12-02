@@ -7,7 +7,6 @@ pub mod components;
 pub mod hooks;
 pub mod mkxp;
 pub mod nwjs;
-mod remote;
 pub mod renpy;
 pub mod sandbox;
 pub mod sessions;
@@ -43,6 +42,8 @@ pub fn launch(core: &Aperto, id: &str, via: Via) -> Result<()> {
     core.idle(id)?;
     let cancel = Cancel::new();
     core.sessions.preparing.lock().unwrap().insert(game.id.clone(), cancel.clone());
+    // The page shows Stop while the launch prepares.
+    core.changed();
     // The start hook finishes first, so it can set up the Mac before the game runs.
     if let Some(problem) = hooks::run_game_hook(core, HookEvent::GameStart, &game) {
         core.sessions.start_problems.lock().unwrap().insert(game.id.clone(), problem);
@@ -50,6 +51,7 @@ pub fn launch(core: &Aperto, id: &str, via: Via) -> Result<()> {
     let result = cancel.check().and_then(|()| launch_game(core, &game, via, &cancel));
     core.sessions.start_problems.lock().unwrap().remove(&game.id);
     core.sessions.preparing.lock().unwrap().remove(&game.id);
+    core.changed();
     if result.is_err() {
         hooks::run_game_hook(core, HookEvent::GameEnd, &game);
     }
@@ -113,7 +115,9 @@ fn launch_game(core: &Aperto, game: &Game, via: Via, cancel: &Cancel) -> Result<
             )
         }
         Kind::Rgss => {
-            let mkxp = with_deadline(cancel, Duration::from_secs(20 * 60), || mkxp::mkxp_launch(core, &game.id, Path::new(&game.root), cancel))?;
+            let mkxp = with_deadline(cancel, Duration::from_secs(20 * 60), || {
+                mkxp::mkxp_launch(core, &game.id, Path::new(&game.root), cancel)
+            })?;
             let sandbox = SandboxPaths {
                 run: vec![mkxp.app.clone()],
                 read: mkxp.read.clone(),
@@ -122,7 +126,10 @@ fn launch_game(core: &Aperto, game: &Game, via: Via, cancel: &Cancel) -> Result<
             let started = sessions::start(
                 core,
                 game,
-                StartOptions { sandbox: Some(sandbox), ..options("mkxp-z", mkxp.executable.clone(), game.flags.clone()) },
+                StartOptions {
+                    sandbox: Some(sandbox),
+                    ..options("mkxp-z", mkxp.executable.clone(), game.flags.clone())
+                },
             );
             mkxp.started();
             started
@@ -135,10 +142,20 @@ fn launch_game(core: &Aperto, game: &Game, via: Via, cancel: &Cancel) -> Result<
             let saves = crate::store::home().join("Library/RenPy");
             std::fs::create_dir_all(&saves)?;
             let script = PathBuf::from(game.executable.clone().unwrap_or_default());
-            let renpy = with_deadline(cancel, Duration::from_secs(10 * 60), || renpy::renpy_launch(core, Path::new(&game.root), &script, cancel))?;
-            let sandbox = SandboxPaths { run: vec![renpy.folder], read: vec![saves.clone()], write: vec![game.folder.clone().into(), saves] };
+            let renpy = with_deadline(cancel, Duration::from_secs(10 * 60), || {
+                renpy::renpy_launch(core, Path::new(&game.root), &script, cancel)
+            })?;
+            let sandbox = SandboxPaths {
+                run: vec![renpy.folder],
+                read: vec![saves.clone()],
+                write: vec![game.folder.clone().into(), saves],
+            };
             let args = [renpy.args, game.flags.clone()].concat();
-            sessions::start(core, game, StartOptions { sandbox: Some(sandbox), ..options(&renpy.runtime, renpy.executable, args) })
+            sessions::start(
+                core,
+                game,
+                StartOptions { sandbox: Some(sandbox), ..options(&renpy.runtime, renpy.executable, args) },
+            )
         }
         _ if game.steam.is_some() && via == Via::Steam => {
             let steam = game.steam.as_ref().expect("checked above");
@@ -200,7 +217,8 @@ fn launch_nwjs(core: &Aperto, game: &Game) -> Result<()> {
     std::fs::create_dir_all(&data)?;
     let app = executable.ancestors().nth(3).unwrap_or(&executable).to_path_buf();
     let sandbox = SandboxPaths { run: vec![app], read: vec![], write: vec![game.folder.clone().into(), data.clone()] };
-    let args = [vec![format!("--user-data-dir={}", data.display())], game.flags.clone(), vec![game.root.clone()]].concat();
+    let args =
+        [vec![format!("--user-data-dir={}", data.display())], game.flags.clone(), vec![game.root.clone()]].concat();
     sessions::start(core, game, StartOptions { sandbox: Some(sandbox), ..options(version, executable, args) })
 }
 

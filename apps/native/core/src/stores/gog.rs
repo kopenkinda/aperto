@@ -68,7 +68,9 @@ pub fn verify(core: &Aperto) -> Result<AccountState> {
     }
     Ok(match access_token(core).and_then(|access| profile(core, &access)) {
         Ok(name) => AccountState::SignedIn { name },
-        Err(error) if error.to_string() == SIGNED_OUT => AccountState::Expired { name: known_name(core, StoreSite::Gog) },
+        Err(error) if error.to_string() == SIGNED_OUT => {
+            AccountState::Expired { name: known_name(core, StoreSite::Gog) }
+        }
         Err(error) if error.to_string() == NOT_SIGNED_IN => AccountState::SignedOut,
         Err(error) => {
             log::warn!("Could not check the GOG account: {error:#}");
@@ -121,7 +123,9 @@ fn token(grant: &[(&str, &str)]) -> Result<Tokens> {
     }
     let body: Value = response.body_mut().read_json().unwrap_or_default();
     match (body["access_token"].as_str(), body["refresh_token"].as_str()) {
-        (Some(access), Some(refresh)) if response.status().is_success() && !access.is_empty() && !refresh.is_empty() => {
+        (Some(access), Some(refresh))
+            if response.status().is_success() && !access.is_empty() && !refresh.is_empty() =>
+        {
             Ok(Tokens {
                 access: access.to_string(),
                 refresh: refresh.to_string(),
@@ -195,7 +199,10 @@ fn products(body: &Value) -> Vec<OwnedGame> {
                 game_id: id,
                 title: product["title"].as_str().unwrap_or_default().to_string(),
                 page: slug.to_string(),
-                cover: product["image"].as_str().filter(|image| !image.is_empty()).map(|image| format!("https:{image}_196.jpg")),
+                cover: product["image"]
+                    .as_str()
+                    .filter(|image| !image.is_empty())
+                    .map(|image| format!("https:{image}_196.jpg")),
                 author: String::new(),
                 platforms: [("Mac", Platform::Mac), ("Windows", Platform::Windows), ("Linux", Platform::Linux)]
                     .into_iter()
@@ -235,7 +242,9 @@ struct Installer {
 /// Big Windows installers come in parts that must sit side by side.
 fn choose_installer(details: &Value, title: &str, windows: bool) -> Result<(Platform, Vec<Installer>)> {
     let languages = details["downloads"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let english = languages.iter().find(|language| language[0].as_str().is_some_and(|name| name.to_lowercase().contains("english")));
+    let english = languages
+        .iter()
+        .find(|language| language[0].as_str().is_some_and(|name| name.to_lowercase().contains("english")));
     let chosen = english.or(languages.first()).map(|language| &language[1]);
     let files = |platform: &str| -> Vec<Installer> {
         chosen
@@ -260,7 +269,9 @@ fn choose_installer(details: &Value, title: &str, windows: bool) -> Result<(Plat
     let windows_files = files("windows");
     if !windows_files.is_empty() {
         if !windows {
-            bail!("{title} only has a Windows installer on GOG, which needs CrossOver and a default bottle in Settings.");
+            bail!(
+                "{title} only has a Windows installer on GOG, which needs CrossOver and a default bottle in Settings."
+            );
         }
         return Ok((Platform::Windows, windows_files));
     }
@@ -269,7 +280,13 @@ fn choose_installer(details: &Value, title: &str, windows: bool) -> Result<(Plat
 
 /// Downloads the installer files and installs (Mac pkg expanded, never run; Windows Inno Setup
 /// in the default bottle) into `staging`; returns the game folder.
-pub fn install(core: &Aperto, game: &OwnedGame, staging: &Path, cancel: &Cancel, on_progress: OnProgress) -> Result<PathBuf> {
+pub fn install(
+    core: &Aperto,
+    game: &OwnedGame,
+    staging: &Path,
+    cancel: &Cancel,
+    on_progress: OnProgress,
+) -> Result<PathBuf> {
     let bottle = core.library().default_bottle.filter(|_| Path::new(WINE).exists());
     let access = access_token(core)?;
     let details = call(core, &access, &format!("https://embed.gog.com/account/gameDetails/{}.json", game.id))?;
@@ -280,7 +297,8 @@ pub fn install(core: &Aperto, game: &OwnedGame, staging: &Path, cancel: &Cancel,
     let mut files = Vec::new();
     let mut done = 0;
     for installer in &installers {
-        let (file, bytes) = download_file(core, installer, staging, cancel, &mut |received| progress.report(done + received, total))?;
+        let (file, bytes) =
+            download_file(core, installer, staging, cancel, &mut |received| progress.report(done + received, total))?;
         done += bytes;
         files.push(file);
     }
@@ -315,7 +333,9 @@ fn download_file(
     let served = percent_encoding::percent_decode_str(basename(response.get_uri().path()).unwrap_or_default())
         .decode_utf8_lossy()
         .into_owned();
-    let name = basename(&served).or_else(|| basename(&installer.manual_url)).context("GOG could not send the installer. Try again.")?;
+    let name = basename(&served)
+        .or_else(|| basename(&installer.manual_url))
+        .context("GOG could not send the installer. Try again.")?;
     let file = folder.join(name);
     let bytes = save(&mut response, &file, cancel, on_bytes)
         .map_err(|error| if crate::error::is_cancelled(&error) { error } else { error.context(failed()) })?;
@@ -381,7 +401,13 @@ fn apps_in(folder: &Path, depth: usize) -> Vec<PathBuf> {
         return Vec::new();
     }
     let mut entries: Vec<_> = std::fs::read_dir(folder)
-        .map(|entries| entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()).collect())
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path())
+                .collect()
+        })
         .unwrap_or_default();
     entries.sort();
     let (mut found, deeper): (Vec<PathBuf>, Vec<PathBuf>) = entries

@@ -127,9 +127,11 @@ impl Aperto {
             Err(error) => log::warn!("Could not watch library.json: {error:#}"),
         }
         *self.last_focus_scan.lock().unwrap() = Some(Instant::now());
+        // Before any download can start: staging folders a quit or crash left behind.
+        stores::downloads::clean_staging(self);
         launch::hooks::run_app_hook(self, HookEvent::AppStart);
-        self.background("accounts", |core| accounts::verify_all(core));
-        self.background("agents", |core| launch::agents::refresh(core));
+        self.background("accounts", accounts::verify_all);
+        self.background("agents", launch::agents::refresh);
         self.background("startup scan", |core| {
             // Cleaning up first means a game deleted while Aperto was closed and downloaded
             // again is added as new by the scan.
@@ -139,9 +141,10 @@ impl Aperto {
         });
     }
 
-    /// The main window became active: scan the games folder and check stale updates, at most
-    /// once per 30 s.
+    /// The main window became active: renew the coding agent list when it is old, and scan the
+    /// games folder and check stale updates at most once per 30 s.
     pub fn focused(self: &Arc<Self>) {
+        self.background("agents", launch::agents::refresh);
         {
             let mut last = self.last_focus_scan.lock().unwrap();
             if last.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
@@ -155,12 +158,22 @@ impl Aperto {
         });
     }
 
-    /// Quitting. Must return within ~200 ms (macOS does not wait): signals running games to stop,
-    /// cancels downloads, and starts the appQuit hook, which keeps running after Aperto exits.
+    /// Quitting now would cut off a running or preparing game, or a download.
+    pub fn busy(&self) -> bool {
+        self.sessions.busy() || !self.runtime_downloads.list().is_empty() || !self.downloads.list().is_empty()
+    }
+
+    /// Quitting. Stops every game and cancels every download, waits (at most 5 s) until the games
+    /// have recorded their playtime and the downloads have removed their staging folders, then
+    /// starts the appQuit hook, which keeps running after Aperto exits. Blocking.
     pub fn quit(&self) {
         self.sessions.stop_all();
         self.runtime_downloads.cancel_all();
         self.downloads.cancel_all();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.busy() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         launch::hooks::run_app_hook(self, HookEvent::AppQuit);
     }
 

@@ -106,8 +106,12 @@ pub(crate) fn within(child: &str, parent: &str) -> bool {
 
 /// A folder's entry names, sorted so results do not depend on the disk's order.
 pub(crate) fn names_in(folder: &Path) -> Vec<String> {
-    let mut names: Vec<String> =
-        fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
     names.sort();
     names
 }
@@ -124,6 +128,15 @@ pub fn scan_games_folder(core: &Aperto, requested: bool) -> Result<Option<ScanRe
         return Ok(None);
     };
     let report = scan_folder(core, Path::new(&folder), ScanOptions { restore_removed: false, requested });
+    if let Ok(report) = &report {
+        log::info!(
+            "Scanned {folder}: {} added, {} removed, {} duplicates, {} problems",
+            report.added.len(),
+            report.removed.len(),
+            report.duplicates.len(),
+            report.problems.len()
+        );
+    }
     refresh_archives(core);
     report.map(Some)
 }
@@ -134,6 +147,7 @@ pub(crate) fn refresh_archives(core: &Aperto) {
     let archives = folder.map(|folder| archives::list_archives(core, Path::new(&folder))).unwrap_or_default();
     let mut current = core.scans.archives.lock().unwrap();
     if *current != archives {
+        log::info!("Archives in the games folder: {}", archives.len());
         *current = archives;
         drop(current);
         core.changed();
@@ -147,7 +161,12 @@ pub fn scan_folder(core: &Aperto, folder: &Path, options: ScanOptions) -> Result
 }
 
 /// [`scan_folder`] with the games installed outside it supplied, so tests leave the Mac alone.
-pub(crate) fn scan_with(core: &Aperto, folder: &Path, options: ScanOptions, installed: fn() -> Vec<Candidate>) -> Result<ScanReport> {
+pub(crate) fn scan_with(
+    core: &Aperto,
+    folder: &Path,
+    options: ScanOptions,
+    installed: fn() -> Vec<Candidate>,
+) -> Result<ScanReport> {
     // Back to back, not shared: a download's scan must see files that landed after a running one began.
     let _serial = core.scans.serial.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     *core.scans.scanning.lock().unwrap() = true;
@@ -164,7 +183,12 @@ pub(crate) fn scan_with(core: &Aperto, folder: &Path, options: ScanOptions, inst
 /// Adds every game found under `folder`. A folder already referenced by the library is skipped,
 /// including games the user removed, unless the user picked the folder by hand. A copy of a game
 /// that is already known (same name, folder version, and game data) is reported and ignored.
-fn discover(core: &Aperto, folder: &Path, options: ScanOptions, installed: fn() -> Vec<Candidate>) -> Result<ScanReport> {
+fn discover(
+    core: &Aperto,
+    folder: &Path,
+    options: ScanOptions,
+    installed: fn() -> Vec<Candidate>,
+) -> Result<ScanReport> {
     let (mut found, problems) = find_games(folder)?;
     // Apps and Steam installs, on the Mac and in CrossOver bottles, wherever the games folder is.
     found.extend(installed());
@@ -179,7 +203,8 @@ fn discover(core: &Aperto, folder: &Path, options: ScanOptions, installed: fn() 
             known.insert(fingerprint(&current), game.name.clone());
         }
     }
-    let latest = library.runtimes.iter().map(|runtime| &runtime.version).max_by(|a, b| model::compare_versions(a, b)).cloned();
+    let latest =
+        library.runtimes.iter().map(|runtime| &runtime.version).max_by(|a, b| model::compare_versions(a, b)).cloned();
     let mut added: Vec<Game> = Vec::new();
     let mut restored = HashSet::new();
     let mut duplicates = Vec::new();
@@ -252,7 +277,9 @@ fn discover(core: &Aperto, folder: &Path, options: ScanOptions, installed: fn() 
 
 /// The library record of a newly found game.
 fn new_game(candidate: Candidate, name: String, latest_runtime: Option<String>) -> Game {
-    let link = |id: &str| Some(Links { steam: Some(Link { id: id.into(), title: candidate.name.clone() }), ..Default::default() });
+    let link = |id: &str| {
+        Some(Links { steam: Some(Link { id: id.into(), title: candidate.name.clone() }), ..Default::default() })
+    };
     let links = match (&candidate.steam, &candidate.steam_app_id) {
         (Some(steam), _) => link(&steam.app_id),
         (None, Some(app_id)) => link(app_id),
@@ -278,12 +305,18 @@ fn new_game(candidate: Candidate, name: String, latest_runtime: Option<String>) 
 /// Libraries from before `customIcon` existed only record a chosen icon as its copy in `.aperto`,
 /// so each such game is checked once and the answer stored.
 fn mark_custom_icons(core: &Aperto) -> Result<()> {
-    let found: HashMap<String, bool> = core.library().games.iter().filter(|game| game.custom_icon.is_none()).filter_map(|game| {
-        let (folder, name) = artwork_copy(game, Slot::Icon, &core.data_dir).ok()?;
-        let custom = ["png", "jpg", "webp"].iter().any(|extension| folder.join(format!("{name}.{extension}")).exists());
-        Some((game.id.clone(), custom))
-    })
-    .collect();
+    let found: HashMap<String, bool> = core
+        .library()
+        .games
+        .iter()
+        .filter(|game| game.custom_icon.is_none())
+        .filter_map(|game| {
+            let (folder, name) = artwork_copy(game, Slot::Icon, &core.data_dir).ok()?;
+            let custom =
+                ["png", "jpg", "webp"].iter().any(|extension| folder.join(format!("{name}.{extension}")).exists());
+            Some((game.id.clone(), custom))
+        })
+        .collect();
     if found.is_empty() {
         return Ok(());
     }
@@ -432,7 +465,11 @@ pub fn fingerprint(candidate: &Candidate) -> String {
     };
     let value = if candidate.kind == Kind::Mac {
         let parent = candidate.root.parent().unwrap_or(Path::new("/"));
-        serde_json::json!([candidate.name.to_lowercase(), last(parent, 2), read(candidate.root.join("Contents/Info.plist"))])
+        serde_json::json!([
+            candidate.name.to_lowercase(),
+            last(parent, 2),
+            read(candidate.root.join("Contents/Info.plist"))
+        ])
     } else if let Some(executable) = &candidate.executable {
         // Windows builds are too large to hash; the executable's name and size stand in for content.
         let size = fs::metadata(executable).map(|meta| meta.len()).unwrap_or(0);
@@ -498,7 +535,10 @@ pub(crate) mod tests {
         write_game(&shelf.join("Moon_Road_v1.0.2/Moon Road"), moon.clone());
         write_game(&shelf.join("Moon_Road_v1.0.4/Moon Road"), moon.clone());
         write_game(&shelf.join("Moon_Road_v1.0.4 (copy)/Moon Road"), moon);
-        write_game(&shelf.join("Moon Road extracted/Moon Road"), serde_json::json!({"gameTitle": "Moon Road", "versionId": 9}));
+        write_game(
+            &shelf.join("Moon Road extracted/Moon Road"),
+            serde_json::json!({"gameTitle": "Moon Road", "versionId": 9}),
+        );
         // A deployed game with both a root and a www manifest is one game.
         let deployed = shelf.join("Ember Hall");
         write_game(&deployed.join("www"), serde_json::json!({"gameTitle": "Ember Hall"}));
@@ -560,7 +600,12 @@ pub(crate) mod tests {
         scan(&core, &shelf);
         fs::rename(&shelf, base.join("unplugged")).unwrap();
         let options = ScanOptions::default();
-        assert!(scan_with(&core, &shelf, options, none).unwrap_err().to_string().contains("could not find the games folder"));
+        assert!(
+            scan_with(&core, &shelf, options, none)
+                .unwrap_err()
+                .to_string()
+                .contains("could not find the games folder")
+        );
         assert_eq!(names(&core), ["Moon Road"]);
     }
 
@@ -588,11 +633,18 @@ pub(crate) mod tests {
         let renpy = base.join("Moonlit_Garden-1.2-pc");
         write(
             renpy.clone(),
-            &["MoonlitGarden.py", "MoonlitGarden.exe", "renpy/__init__.py", "game/script.rpyc", "MoonlitGarden.app/Contents/Info.plist"],
+            &[
+                "MoonlitGarden.py",
+                "MoonlitGarden.exe",
+                "renpy/__init__.py",
+                "game/script.rpyc",
+                "MoonlitGarden.app/Contents/Info.plist",
+            ],
         );
         let rgss = base.join("Lantern Road");
         write(rgss.clone(), &["Game.exe", "Game.rgss2a"]);
-        fs::write(rgss.join("Game.ini"), "[Game]\nLibrary=System\\RGSS202E.dll\nTitle=Lantern Road\nRTP=RPGVX\n").unwrap();
+        fs::write(rgss.join("Game.ini"), "[Game]\nLibrary=System\\RGSS202E.dll\nTitle=Lantern Road\nRTP=RPGVX\n")
+            .unwrap();
         let (games, problems) = find_games(&base).unwrap();
         let found: Vec<_> = games.iter().map(|game| (game.kind, game.root.clone(), game.name.as_str())).collect();
         assert_eq!(found, [(Kind::Rgss, rgss, "Lantern Road"), (Kind::Renpy, renpy.clone(), "MoonlitGarden")]);

@@ -1,8 +1,8 @@
 //! Detection of NW.js, Ren'Py and RPG Maker XP–VX Ace (RGSS) games. Spec: scan.md §3.
 //! Owner: scan. (Windows: `windows::detect`; Mac apps: `scan::mac`.)
 
-use super::{Candidate, names_in};
 use super::names::{meaningful_name, readable_name};
+use super::{Candidate, names_in};
 use crate::error::{Context, Result, anyhow, bail};
 use crate::model::Kind;
 use crate::store::{atomic_write, home};
@@ -24,12 +24,7 @@ pub struct NwjsInspection {
 
 /// Where an NW.js game's manifest may sit, in order of preference.
 pub(crate) fn application_roots(folder: &Path) -> [PathBuf; 4] {
-    [
-        folder.to_path_buf(),
-        folder.join("www"),
-        folder.join("package.nw"),
-        folder.join("Contents/Resources/app.nw"),
-    ]
+    [folder.to_path_buf(), folder.join("www"), folder.join("package.nw"), folder.join("Contents/Resources/app.nw")]
 }
 
 /// Tries `folder`, `www`, `package.nw`, `Contents/Resources/app.nw`; the first valid root wins.
@@ -368,7 +363,8 @@ mod tests {
     fn accepts_a_manifest_without_a_name_and_names_it_for_nwjs() {
         let (_dir, folder) = quiet_valley();
         let manifest = folder.join("package.json");
-        let original = "{\n    \"name\": \"\",\n    \"main\": \"www/index.html\",\n    \"window\": { \"name\": \"\" }\n}\n";
+        let original =
+            "{\n    \"name\": \"\",\n    \"main\": \"www/index.html\",\n    \"window\": { \"name\": \"\" }\n}\n";
         fs::write(&manifest, original).unwrap();
         let game = inspect_folder(&folder).game.unwrap();
         assert_eq!(game.root, fs::canonicalize(&folder).unwrap());
@@ -408,7 +404,8 @@ mod tests {
                 ("Game.rgss3a", ""),
             ],
         );
-        let expected = RgssGame { version: 3, rtp: Some("RPGVXAce".into()), exec_name: "Game".into(), title: Some("Ace".into()) };
+        let expected =
+            RgssGame { version: 3, rtp: Some("RPGVXAce".into()), exec_name: "Game".into(), title: Some("Ace".into()) };
         assert_eq!(rgss_game(&ace), Some(expected));
         let xp = dir.path().join("xp");
         write(

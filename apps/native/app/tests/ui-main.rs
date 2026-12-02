@@ -6,19 +6,24 @@ use aperto_core::scan::archives::ArchivedEntry;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
-// Folders that do not exist, so nothing reads game files.
+// `GAMES` stands for a temp folder holding each game, so the startup clean-up keeps them.
 const LIBRARY: &str = r#"{
   "version": 1,
   "games": [
-    {"id":"0c7b4a4e-7d2b-4e43-9c41-3f1f2a6b9d10","folder":"/nonexistent/Moon Road","root":"/nonexistent/Moon Road","name":"Moon Road","tags":["rpg"],"artwork":null,"runtime":null,"flags":[],"addedAt":"2026-01-01T00:00:00.000Z","lastPlayed":null,"removed":false},
-    {"id":"6a1f0d3e-58a4-4d8f-9a55-2b8f8f2b7c11","folder":"/nonexistent/Ember","root":"/nonexistent/Ember","name":"Ember","tags":["horror","short"],"artwork":null,"runtime":null,"flags":[],"addedAt":"2026-02-01T00:00:00.000Z","lastPlayed":null,"removed":false}
+    {"id":"0c7b4a4e-7d2b-4e43-9c41-3f1f2a6b9d10","folder":"GAMES/Moon Road","root":"GAMES/Moon Road","name":"Moon Road","tags":["rpg"],"artwork":null,"runtime":null,"flags":[],"addedAt":"2026-01-01T00:00:00.000Z","lastPlayed":null,"removed":false},
+    {"id":"6a1f0d3e-58a4-4d8f-9a55-2b8f8f2b7c11","folder":"GAMES/Ember","root":"GAMES/Ember","name":"Ember","tags":["horror","short"],"artwork":null,"runtime":null,"flags":[],"addedAt":"2026-02-01T00:00:00.000Z","lastPlayed":null,"removed":false}
   ],
   "runtimes": [], "launches": [], "backups": []
 }"#;
 
 fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<AppState>, AnyWindowHandle) {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("library.json"), LIBRARY).unwrap();
+    let games = dir.path().join("games");
+    for name in ["Moon Road", "Ember"] {
+        std::fs::create_dir_all(games.join(name)).unwrap();
+        std::fs::write(games.join(name).join("package.json"), r#"{"main":"index.html"}"#).unwrap();
+    }
+    std::fs::write(dir.path().join("library.json"), LIBRARY.replace("GAMES", &games.to_string_lossy())).unwrap();
     let state = cx.update(|cx| {
         gpui_kit::init(cx);
         aperto_app::theme::init(cx);

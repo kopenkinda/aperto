@@ -7,19 +7,20 @@ use crate::ui::common;
 use aperto_core::launch::Via;
 use aperto_core::model::{self, Game, Kind, Launch, Place, Slot};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
-use gpui_kit::component::Disableable as _;
 use gpui_kit::{prelude::*, *};
 use std::time::Duration;
 
 /// "Today", "Yesterday", "3 days ago": calendar days in local time, so a game played this
 /// morning never reads "Yesterday" (Electron rounded the hours between).
 pub fn last_played(game: &Game) -> String {
-    let Some(played) = game.last_played.as_deref().and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok()) else {
+    let Some(played) = game.last_played.as_deref().and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+    else {
         return "Never".into();
     };
     let played = played.with_timezone(&chrono::Local).date_naive();
@@ -45,7 +46,10 @@ pub fn runs_with(game: &Game, launches: &[&Launch], place: Option<&Place>) -> St
         Kind::Mac => "macOS".into(),
         Kind::Rgss => "mkxp-z".into(),
         // The release a Ren'Py game needs is only known once it has launched.
-        Kind::Renpy => launches.iter().find(|launch| launch.runtime.starts_with("Ren'Py")).map_or("Ren'Py".into(), |launch| launch.runtime.clone()),
+        Kind::Renpy => launches
+            .iter()
+            .find(|launch| launch.runtime.starts_with("Ren'Py"))
+            .map_or("Ren'Py".into(), |launch| launch.runtime.clone()),
         Kind::Windows => place.map_or("CrossOver or Sikarugir".into(), Place::label),
         Kind::Nwjs => game.runtime.as_ref().map_or("No runtime".into(), |runtime| format!("NW.js {runtime}")),
     }
@@ -60,8 +64,18 @@ impl GamePage {
         let busy = self.busy > 0;
         let has_banner = banner.is_some();
         let backdrop = match (&banner, &self.artwork) {
-            (Some(banner), _) => Some(img(banner.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).into_any_element()),
-            (None, Some(artwork)) => Some(img(artwork.glow.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(0.4).into_any_element()),
+            (Some(banner), _) => Some(
+                img(banner.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).into_any_element(),
+            ),
+            (None, Some(artwork)) => Some(
+                img(artwork.glow.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .opacity(0.4)
+                    .into_any_element(),
+            ),
             _ => None,
         };
         let gradient = if has_banner {
@@ -148,20 +162,30 @@ impl GamePage {
                                             .map(|this| {
                                                 let hover_bg = background.opacity(0.5);
                                                 if favorite {
-                                                    this.hover(move |style| style.bg(hover_bg)).child(common::star_filled(20.).text_color(palette::amber_400()))
+                                                    this.hover(move |style| style.bg(hover_bg)).child(
+                                                        common::star_filled(20.).text_color(palette::amber_400()),
+                                                    )
                                                 } else {
-                                                    let (rest, hover) = (theme.foreground.opacity(0.5), theme.foreground);
+                                                    let (rest, hover) =
+                                                        (theme.foreground.opacity(0.5), theme.foreground);
                                                     this.text_color(rest)
                                                         .hover(move |style| style.bg(hover_bg).text_color(hover))
                                                         .child(common::icon(Lucide::Star, 20.))
                                                 }
                                             })
                                             .tooltip(move |window, cx| {
-                                                Tooltip::new(if favorite { "Remove from favorites" } else { "Add to favorites" }).build(window, cx)
+                                                Tooltip::new(if favorite {
+                                                    "Remove from favorites"
+                                                } else {
+                                                    "Add to favorites"
+                                                })
+                                                .build(window, cx)
                                             })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 let Some(id) = this.game_id.clone() else { return };
-                                                this.act(window, cx, move |core| aperto_core::settings::set_favorite(core, &id, !favorite));
+                                                this.act(window, cx, move |core| {
+                                                    aperto_core::settings::set_favorite(core, &id, !favorite)
+                                                });
                                             })),
                                     ),
                             )
@@ -178,18 +202,36 @@ impl GamePage {
                             ),
                     ),
             )
-            .child(controls).into_any_element()
+            .child(controls)
+            .into_any_element()
     }
 
     /// 112px tile: the icon whole over a blurred copy ("Most NW.js games only ship a small square
     /// icon"), else the name's first letter.
     fn render_tile(&self, game: &Game, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let tile = div().relative().size(px(112.)).flex_shrink_0().rounded(px(18.)).overflow_hidden().bg(theme.muted).border_1().border_color(theme.foreground.opacity(0.1));
+        let tile = div()
+            .relative()
+            .size(px(112.))
+            .flex_shrink_0()
+            .rounded(px(18.))
+            .overflow_hidden()
+            .bg(theme.muted)
+            .border_1()
+            .border_color(theme.foreground.opacity(0.1));
         match &self.artwork {
             Some(artwork) => tile
-                .child(img(artwork.tile.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(0.5))
-                .child(img(artwork.file.clone()).absolute().inset_0().size_full().p(px(9.)).object_fit(ObjectFit::Contain))
+                .child(
+                    img(artwork.tile.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(0.5),
+                )
+                .child(
+                    img(artwork.file.clone()).absolute().inset_0().size_full().p(px(9.)).object_fit(ObjectFit::Contain),
+                )
                 .into_any_element(),
             None => tile
                 .flex()
@@ -227,9 +269,12 @@ impl GamePage {
             shown += 1;
         }
         let page = cx.entity().downgrade();
-        let chip = |index: usize, tag: &String, listed: bool| tag_chip(index, tag, library.tag_color(tag), listed, page.clone(), cx);
+        let chip = |index: usize, tag: &String, listed: bool| {
+            tag_chip(index, tag, library.tag_color(tag), listed, page.clone(), cx)
+        };
         let visible: Vec<_> = tags[..shown].iter().enumerate().map(|(index, tag)| chip(index, tag, false)).collect();
-        let hidden: Vec<(String, Option<model::TagColor>)> = tags[shown..].iter().map(|tag| (tag.clone(), library.tag_color(tag))).collect();
+        let hidden: Vec<(String, Option<model::TagColor>)> =
+            tags[shown..].iter().map(|tag| (tag.clone(), library.tag_color(tag))).collect();
         let label: SharedString = format!("{} more tags: {}", hidden.len(), tags[shown..].join(", ")).into();
         let (bg, fg) = (theme.background.opacity(0.5), theme.foreground);
         div()
@@ -267,11 +312,14 @@ impl GamePage {
                         .p_2()
                         .content(move |_, _, cx| {
                             div().max_w(px(384.)).flex().flex_wrap().gap(px(6.)).children(
-                                hidden.iter().enumerate().map(|(index, (tag, color))| tag_chip(shown + index, tag, *color, true, page.clone(), cx)),
+                                hidden.iter().enumerate().map(|(index, (tag, color))| {
+                                    tag_chip(shown + index, tag, *color, true, page.clone(), cx)
+                                }),
                             )
                         }),
                 )
-            }).into_any_element()
+            })
+            .into_any_element()
     }
 
     pub(super) fn render_actions(&self, game: &Game, window: &mut Window, cx: &Context<Self>) -> AnyElement {
@@ -279,16 +327,22 @@ impl GamePage {
         let theme = cx.theme();
         let state = self.state.read(cx);
         let snapshot = &state.snapshot;
-        let running = snapshot.is_running(&game.id);
+        let running = snapshot.is_active(&game.id);
         let can_play = playable(game, snapshot);
         let steam = model::steam_app(game).is_some();
-        let busy = self.busy > 0;
+        // A preparing launch keeps the page busy, but Stop must stay reachable to cancel it.
+        let busy = self.busy > 0 && !running;
         let agents = model::shown_agents(&snapshot.agents, &snapshot.library);
         let terminal = aperto_core::launch::terminals::chosen(&snapshot.library, &snapshot.terminals);
-        let launches: Vec<&Launch> = snapshot.library.launches.iter().filter(|launch| launch.game_id == game.id).collect();
+        let launches: Vec<&Launch> =
+            snapshot.library.launches.iter().filter(|launch| launch.game_id == game.id).collect();
         let place = model::runs_in(Some(game), &snapshot.library);
         let plays = model::play_count(game, &snapshot.library.launches);
-        let played_for = if game.last_played.is_some() { model::format_seconds(model::playtime(game, &snapshot.library.launches)) } else { "Never".into() };
+        let played_for = if game.last_played.is_some() {
+            model::format_seconds(model::playtime(game, &snapshot.library.launches))
+        } else {
+            "Never".into()
+        };
         let plays_tip: SharedString = format!("Played {plays} {}", if plays == 1 { "time" } else { "times" }).into();
         let runs = runs_with(game, &launches, place.as_ref());
         let crossover = game.steam.is_some() || game.kind() == Kind::Windows;
@@ -326,27 +380,51 @@ impl GamePage {
                 )
                 .content(move |_, _, cx| {
                     let options = [
-                        (Via::Steam, common::site_logo("steam", true).into_any_element(), "Play via Steam", "Keeps Steam's updates, achievements, and DRM."),
-                        (Via::Aperto, common::aperto_mark(16.).into_any_element(), "Play via Aperto", "Runs the game directly, without Steam."),
+                        (
+                            Via::Steam,
+                            common::site_logo("steam", true).into_any_element(),
+                            "Play via Steam",
+                            "Keeps Steam's updates, achievements, and DRM.",
+                        ),
+                        (
+                            Via::Aperto,
+                            common::aperto_mark(16.).into_any_element(),
+                            "Play via Aperto",
+                            "Runs the game directly, without Steam.",
+                        ),
                     ];
                     let popover = cx.entity().downgrade();
-                    div().w(px(248.)).flex().flex_col().children(options.into_iter().enumerate().map(|(index, (via, icon, label, hint))| {
-                        let (weak, popover) = (weak.clone(), popover.clone());
-                        menu_option(("play-via", index), icon, label, Some(hint), cx).on_click(move |_, window, cx| {
-                            popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
-                            weak.update(cx, |this, cx| this.toggle_play(via, window, cx)).ok();
-                        })
-                    }))
-                    .into_any_element()
+                    div()
+                        .w(px(248.))
+                        .flex()
+                        .flex_col()
+                        .children(options.into_iter().enumerate().map(|(index, (via, icon, label, hint))| {
+                            let (weak, popover) = (weak.clone(), popover.clone());
+                            menu_option(("play-via", index), icon, label, Some(hint), cx).on_click(
+                                move |_, window, cx| {
+                                    popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
+                                    weak.update(cx, |this, cx| this.toggle_play(via, window, cx)).ok();
+                                },
+                            )
+                        }))
+                        .into_any_element()
                 })
         });
         let fact = |label: &'static str, value: AnyElement| {
-            div().flex().flex_col().gap(px(2.)).child(div().text_xs().text_color(theme.muted_foreground).child(label)).child(value)
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+                .child(value)
         };
         let stars = self.rating.clone().filter(|_| crossover).map(|rating| {
             let name = game.name.clone();
-            let tip: SharedString =
-                format!("CodeWeavers rates {} {} of 5 in CrossOver on Mac.\nClick to open its page.", rating.title, rating.stars).into();
+            let tip: SharedString = format!(
+                "CodeWeavers rates {} {} of 5 in CrossOver on Mac.\nClick to open its page.",
+                rating.title, rating.stars
+            )
+            .into();
             div()
                 .id("crossover-stars")
                 .flex()
@@ -363,7 +441,9 @@ impl GamePage {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let name = name.clone();
-                    let task = this.state.update(cx, |state, cx| state.command(cx, move |core| aperto_core::windows::rating::rating(core, &name)));
+                    let task = this.state.update(cx, |state, cx| {
+                        state.command(cx, move |core| aperto_core::windows::rating::rating(core, &name))
+                    });
                     cx.spawn(async move |_, cx| {
                         if let Ok(Some(rating)) = task.await {
                             cx.update(|cx| cx.open_url(&rating.url));
@@ -376,12 +456,22 @@ impl GamePage {
             .flex()
             .gap_8()
             .text_sm()
-            .child(fact("Last played", div().child(if running { "Now".to_string() } else { last_played(game) }).into_any_element()))
+            .child(fact(
+                "Last played",
+                div().child(if running { "Now".to_string() } else { last_played(game) }).into_any_element(),
+            ))
             .child(fact(
                 "Played for",
-                div().id("played-for").child(played_for).tooltip(move |window, cx| Tooltip::new(plays_tip.clone()).build(window, cx)).into_any_element(),
+                div()
+                    .id("played-for")
+                    .child(played_for)
+                    .tooltip(move |window, cx| Tooltip::new(plays_tip.clone()).build(window, cx))
+                    .into_any_element(),
             ))
-            .child(fact("Runs with", div().flex().items_center().gap_2().child(runs).children(stars).into_any_element()));
+            .child(fact(
+                "Runs with",
+                div().flex().items_center().gap_2().child(runs).children(stars).into_any_element(),
+            ));
 
         let root = std::path::PathBuf::from(&game.root);
         let finder = Button::new("show-in-finder")
@@ -431,20 +521,44 @@ impl GamePage {
                                 .w(px(232.))
                                 .flex()
                                 .flex_col()
-                                .child(div().px_2().py(px(6.)).text_xs().text_color(muted).child(format!("Open in {name} with")))
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py(px(6.))
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(format!("Open in {name} with")),
+                                )
                                 .children(agents.iter().enumerate().map(|(index, agent)| {
                                     let (weak, popover, agent_id) = (weak.clone(), popover.clone(), agent.id.clone());
-                                    menu_option(("agent", index), common::agent_logo(&agent.id, 16.), &agent.name, None, cx).on_click(move |_, window, cx| {
+                                    menu_option(
+                                        ("agent", index),
+                                        common::agent_logo(&agent.id, 16.),
+                                        &agent.name,
+                                        None,
+                                        cx,
+                                    )
+                                    .on_click(move |_, window, cx| {
                                         popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
                                         let agent = agent_id.clone();
                                         weak.update(cx, |this, cx| {
                                             let Some(id) = this.game_id.clone() else { return };
-                                            this.act(window, cx, move |core| aperto_core::launch::agents::open_agent(core, &id, &agent, None));
+                                            this.act(window, cx, move |core| {
+                                                aperto_core::launch::agents::open_agent(core, &id, &agent, None)
+                                            });
                                         })
                                         .ok();
                                     })
                                 }))
-                                .child(div().px_2().pt(px(6.)).pb_1().text_xs().text_color(muted).child("The agent is told where the game is and how Aperto runs it."))
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .pt(px(6.))
+                                        .pb_1()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child("The agent is told where the game is and how Aperto runs it."),
+                                )
                                 .into_any_element()
                         }),
                 )
@@ -482,7 +596,12 @@ impl GamePage {
                 )
                 .content(move |_, _, cx| {
                     let options = [
-                        (DeleteMode::Remove, Lucide::X, "Remove from library", "Keeps the folder. Restore it later in Settings."),
+                        (
+                            DeleteMode::Remove,
+                            Lucide::X,
+                            "Remove from library",
+                            "Keeps the folder. Restore it later in Settings.",
+                        ),
                         (DeleteMode::Trash, Lucide::Trash, "Delete from disk", steam_hint),
                     ];
                     div()
@@ -491,10 +610,16 @@ impl GamePage {
                         .flex_col()
                         .children(options.into_iter().enumerate().map(|(index, (mode, icon, label, hint))| {
                             let pick = pick.clone();
-                            menu_option(("delete-option", index), common::icon(icon, 16.).into_any_element(), label, Some(hint), cx)
-                                .on_click(move |_, window, cx| {
-                                    pick.update(cx, |this, cx| this.start_delete(mode, window, cx)).ok();
-                                })
+                            menu_option(
+                                ("delete-option", index),
+                                common::icon(icon, 16.).into_any_element(),
+                                label,
+                                Some(hint),
+                                cx,
+                            )
+                            .on_click(move |_, window, cx| {
+                                pick.update(cx, |this, cx| this.start_delete(mode, window, cx)).ok();
+                            })
                         }))
                         .into_any_element()
                 })
@@ -510,12 +635,20 @@ impl GamePage {
             .py_4()
             .child(div().flex().child(play).children(how))
             .child(facts)
-            .child(div().ml_auto().flex().gap_2().child(finder).children(terminal_buttons).child(delete)).into_any_element()
+            .child(div().ml_auto().flex().gap_2().child(finder).children(terminal_buttons).child(delete))
+            .into_any_element()
     }
 }
 
 /// A tag of the header line (or, `listed`, of its "+N" card): click shows the games with it.
-fn tag_chip(index: usize, tag: &str, color: Option<model::TagColor>, listed: bool, page: WeakEntity<GamePage>, cx: &App) -> Stateful<Div> {
+fn tag_chip(
+    index: usize,
+    tag: &str,
+    color: Option<model::TagColor>,
+    listed: bool,
+    page: WeakEntity<GamePage>,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
     let tag_name = tag.to_string();
     let tip: SharedString = format!("Show games tagged {tag}").into();
@@ -537,7 +670,11 @@ fn tag_chip(index: usize, tag: &str, color: Option<model::TagColor>, listed: boo
                 this.bg(theme.secondary).text_color(theme.secondary_foreground).hover(move |style| style.bg(hover))
             } else {
                 let (bg, hover, fg) = (theme.background.opacity(0.5), theme.background.opacity(0.8), theme.foreground);
-                this.bg(bg).text_color(fg.opacity(0.8)).border_1().border_color(fg.opacity(0.1)).hover(move |style| style.bg(hover).text_color(fg))
+                this.bg(bg)
+                    .text_color(fg.opacity(0.8))
+                    .border_1()
+                    .border_color(fg.opacity(0.1))
+                    .hover(move |style| style.bg(hover).text_color(fg))
             }
         })
         .when(color.is_some(), |this| this.child(common::tag_dot(color, cx)))
@@ -549,7 +686,13 @@ fn tag_chip(index: usize, tag: &str, color: Option<model::TagColor>, listed: boo
 }
 
 /// A popover row: icon, label and an optional muted hint (Play via, agents, Delete options).
-pub(super) fn menu_option(id: impl Into<ElementId>, icon: AnyElement, label: &str, hint: Option<&str>, cx: &App) -> Stateful<Div> {
+pub(super) fn menu_option(
+    id: impl Into<ElementId>,
+    icon: AnyElement,
+    label: &str,
+    hint: Option<&str>,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
     div()
         .id(id)
@@ -562,13 +705,9 @@ pub(super) fn menu_option(id: impl Into<ElementId>, icon: AnyElement, label: &st
         .cursor_pointer()
         .hover(|style| style.bg(theme.accent))
         .child(div().mt(px(2.)).child(icon))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(label.to_string())
-                .when_some(hint, |this, hint| this.child(div().text_xs().text_color(theme.muted_foreground).child(hint.to_string()))),
-        )
+        .child(div().flex().flex_col().child(label.to_string()).when_some(hint, |this, hint| {
+            this.child(div().text_xs().text_color(theme.muted_foreground).child(hint.to_string()))
+        }))
 }
 
 #[cfg(test)]

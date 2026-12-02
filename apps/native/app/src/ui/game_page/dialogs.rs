@@ -8,11 +8,11 @@ use crate::ui::common;
 use aperto_core::meta::artwork::ArtworkSource;
 use aperto_core::model::{self, Kind, Slot};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
-use gpui_kit::component::Disableable as _;
 use gpui_kit::{prelude::*, *};
 
 fn description(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -101,7 +101,12 @@ impl GamePage {
 
     fn set_artwork(&mut self, slot: Slot, source: ArtworkSource, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.game_id.clone() else { return };
-        self.run(window, cx, move |core| aperto_core::meta::artwork::set_artwork(core, &id, slot, source), |_, (), window, cx| window.close_dialog(cx));
+        self.run(
+            window,
+            cx,
+            move |core| aperto_core::meta::artwork::set_artwork(core, &id, slot, source),
+            |_, (), window, cx| window.close_dialog(cx),
+        );
     }
 
     fn download_artwork(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
@@ -113,7 +118,12 @@ impl GamePage {
 
     /// "Choose file…": the native picker, then the same command (core checks the file type).
     fn choose_artwork(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(file) = paths.into_iter().next() else { return };
@@ -221,7 +231,12 @@ impl GamePage {
         let Some(id) = self.game_id.clone() else { return };
         let trash = self.confirm == DeleteMode::Trash;
         let delete_data = self.delete_data && !trash;
-        self.run(window, cx, move |core| aperto_core::library::remove(core, &id, delete_data, trash), |_, (), window, cx| window.close_dialog(cx));
+        self.run(
+            window,
+            cx,
+            move |core| aperto_core::library::remove(core, &id, delete_data, trash),
+            |_, (), window, cx| window.close_dialog(cx),
+        );
     }
 
     pub(super) fn open_restore_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -237,24 +252,34 @@ impl GamePage {
                 .child(description("This puts back the plugin list from before Aperto first changed it.", cx))
                 .footer(
                     DialogFooter::new()
-                        .child(Button::new("restore-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("restore-confirm").danger().label("Restore").disabled(busy).on_click(move |_, window, cx| {
-                            restore
-                                .update(cx, |this, cx| {
-                                    let (Some(id), Plugins::Loaded(list)) = (this.game_id.clone(), &this.plugins) else { return };
-                                    let hash = list.hash.clone();
-                                    this.run(
-                                        window,
-                                        cx,
-                                        move |core| aperto_core::meta::plugins::restore_plugins(core, &id, &hash),
-                                        |this, list, window, cx| {
-                                            this.plugins = Plugins::Loaded(list);
-                                            window.close_dialog(cx);
-                                        },
-                                    );
-                                })
-                                .ok();
-                        })),
+                        .child(
+                            Button::new("restore-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(Button::new("restore-confirm").danger().label("Restore").disabled(busy).on_click(
+                            move |_, window, cx| {
+                                restore
+                                    .update(cx, |this, cx| {
+                                        let (Some(id), Plugins::Loaded(list)) = (this.game_id.clone(), &this.plugins)
+                                        else {
+                                            return;
+                                        };
+                                        let hash = list.hash.clone();
+                                        this.run(
+                                            window,
+                                            cx,
+                                            move |core| aperto_core::meta::plugins::restore_plugins(core, &id, &hash),
+                                            |this, list, window, cx| {
+                                                this.plugins = Plugins::Loaded(list);
+                                                window.close_dialog(cx);
+                                            },
+                                        );
+                                    })
+                                    .ok();
+                            },
+                        )),
                 )
         });
     }

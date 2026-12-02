@@ -2,16 +2,16 @@
 
 use crate::Aperto;
 use crate::error::{Result, bail};
-use crate::launch::remote::remote_archive;
 use crate::model::compare_versions;
-use crate::stores::remote_zip::extract_zip;
+use crate::stores::remote_zip::{RemoteZip, extract_zip};
 use crate::task::Cancel;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 /// The game's own (or a release's) Apple Silicon build folder under `lib/`.
-static APPLE_SILICON: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^(?:py[23]-)?mac-universal$").unwrap());
+static APPLE_SILICON: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"^(?:py[23]-)?mac-universal$").unwrap());
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenpyNeeds {
@@ -34,7 +34,8 @@ fn names(folder: &Path) -> Vec<String> {
 /// What a Ren'Py game needs to run: an Apple Silicon build it ships itself, or else its Python
 /// generation and, when it records one, its exact Ren'Py version.
 pub fn renpy_needs(root: &Path) -> RenpyNeeds {
-    static COMPILED_3: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\.cpython-3[0-9]+\.pyc$").unwrap());
+    static COMPILED_3: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\.cpython-3[0-9]+\.pyc$").unwrap());
     static VERSION: LazyLock<fancy_regex::Regex> =
         LazyLock::new(|| fancy_regex::Regex::new(r"(?<![0-9.])([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+(?![0-9.])").unwrap());
     let lib = names(&root.join("lib"));
@@ -118,7 +119,7 @@ fn release(data_dir: &Path, version: &str, cancel: &Cancel) -> Result<Option<(Pa
     // The install records the Apple Silicon library folder; an empty record means there is none.
     let lib = crate::net::install_once(&folder, |partial| {
         let found = Mutex::new(String::new());
-        let archive = remote_archive(&format!("https://www.renpy.org/dl/{version}/renpy-{version}-sdk.zip"), cancel)?;
+        let archive = RemoteZip::open(&format!("https://www.renpy.org/dl/{version}/renpy-{version}-sdk.zip"), cancel)?;
         let select = |name: &str| {
             let captures = ENTRY.captures(name)?;
             if let Some(platform) = captures.get(2).map(|platform| platform.as_str()) {
@@ -183,6 +184,9 @@ mod tests {
                 ("lib/py2-mac-universal/python", b""),
             ],
         );
-        assert_eq!(renpy_needs(&seven), RenpyNeeds { python3: false, exact: None, own: Some("py2-mac-universal".into()) });
+        assert_eq!(
+            renpy_needs(&seven),
+            RenpyNeeds { python3: false, exact: None, own: Some("py2-mac-universal".into()) }
+        );
     }
 }

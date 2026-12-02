@@ -76,8 +76,16 @@ pub fn rating(core: &Aperto, name: &str) -> Result<Option<CrossoverRating>> {
 /// JavaScript `encodeURIComponent`.
 fn encode_component(text: &str) -> String {
     use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-    const COMPONENT: &AsciiSet =
-        &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'!').remove(b'~').remove(b'*').remove(b'\'').remove(b'(').remove(b')');
+    const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'!')
+        .remove(b'~')
+        .remove(b'*')
+        .remove(b'\'')
+        .remove(b'(')
+        .remove(b')');
     utf8_percent_encode(text, COMPONENT).to_string()
 }
 
@@ -86,7 +94,8 @@ fn parse_all(html: &str) -> Vec<CrossoverRating> {
     static ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)<tr id="key_[0-9]+">(.*?)</tr>"#).unwrap());
     static LINK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"href="(/compatibility/crossover/[^"]+)">([^<]+)</a>"#).unwrap());
-    static STARS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)<ul class="star-rating-table">(.*?)</ul>"#).unwrap());
+    static STARS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?s)<ul class="star-rating-table">(.*?)</ul>"#).unwrap());
     ROW.captures_iter(html)
         .filter_map(|row| {
             let row = &row[1];
@@ -102,7 +111,12 @@ fn parse_all(html: &str) -> Vec<CrossoverRating> {
 }
 
 fn decode(text: &str) -> String {
-    text.replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">")
+    text.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
 }
 
 /// Picks the rating for `name` from a search results page.

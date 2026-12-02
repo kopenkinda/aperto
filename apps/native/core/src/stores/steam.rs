@@ -14,7 +14,7 @@ use crate::net;
 use crate::task::{Cancel, OnProgress, Progress};
 use crate::windows::crossover;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -131,21 +131,27 @@ fn store_items(json: &str, adult: bool) -> Vec<OwnedGame> {
                 return None;
             }
             let descriptors = item["content_descriptorids"].as_array();
-            if !adult && descriptors.is_some_and(|ids| ids.iter().any(|id| id.as_u64().is_some_and(|id| ADULT.contains(&id)))) {
+            if !adult
+                && descriptors.is_some_and(|ids| ids.iter().any(|id| id.as_u64().is_some_and(|id| ADULT.contains(&id))))
+            {
                 return None;
             }
             let assets = &item["assets"];
             let art = assets["small_capsule"].as_str().or(assets["header"].as_str()).filter(|art| !art.is_empty());
             let format = assets["asset_url_format"].as_str().filter(|format| !format.is_empty());
             let cover = art.zip(format).map(|(art, format)| {
-                format!("https://shared.akamai.steamstatic.com/store_item_assets/{}", format.replacen("${FILENAME}", art, 1))
+                format!(
+                    "https://shared.akamai.steamstatic.com/store_item_assets/{}",
+                    format.replacen("${FILENAME}", art, 1)
+                )
             });
             let platforms = &item["platforms"];
-            let platforms = [("mac", Platform::Mac), ("windows", Platform::Windows), ("steamos_linux", Platform::Linux)]
-                .into_iter()
-                .filter(|(key, _)| platforms[key].as_bool() == Some(true))
-                .map(|(_, platform)| platform)
-                .collect();
+            let platforms =
+                [("mac", Platform::Mac), ("windows", Platform::Windows), ("steamos_linux", Platform::Linux)]
+                    .into_iter()
+                    .filter(|(key, _)| platforms[key].as_bool() == Some(true))
+                    .map(|(_, platform)| platform)
+                    .collect();
             Some(OwnedGame {
                 site: StoreSite::Steam,
                 id: id.to_string(),
@@ -175,7 +181,7 @@ pub fn install(core: &Aperto, game: &OwnedGame, cancel: &Cancel, on_progress: On
         }
         libraries
     } else {
-        let clients = if Path::new(crossover::WINE).exists() { bottle_clients() } else { Vec::new() };
+        let clients = if Path::new(crossover::WINE).exists() { crossover::bottle_steam_clients() } else { Vec::new() };
         let default = core.library().default_bottle;
         let client = clients.iter().find(|client| Some(&client.bottle) == default.as_ref()).or(clients.first());
         let Some(client) = client.filter(|_| game.platforms.contains(&Platform::Windows)) else {
@@ -268,37 +274,6 @@ fn persona(id: &str) -> Option<String> {
     }
     let text = response.body_mut().read_to_string().ok()?;
     NAME.captures(&text).map(|found| found[1].to_string())
-}
-
-/// Steam installed in a CrossOver bottle.
-struct BottleSteam {
-    bottle: String,
-    exe: PathBuf,
-    libraries: Vec<PathBuf>,
-}
-
-fn bottle_clients() -> Vec<BottleSteam> {
-    let mut clients = Vec::new();
-    for bottle in crossover::list_bottles().unwrap_or_default() {
-        let drive = crossover::bottles_folder().join(&bottle).join("drive_c");
-        for programs in ["Program Files (x86)", "Program Files"] {
-            let client = drive.join(programs).join("Steam");
-            if !client.join("steam.exe").exists() {
-                continue;
-            }
-            let folders = std::fs::read_to_string(client.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
-            let mut libraries = vec![client.clone()];
-            for location in crate::scan::steam::steam_values(&folders).remove("path").unwrap_or_default() {
-                if let Some(library) = crossover::bottle_path(&bottle, &location)
-                    && !libraries.contains(&library)
-                {
-                    libraries.push(library);
-                }
-            }
-            clients.push(BottleSteam { bottle: bottle.clone(), exe: client.join("steam.exe"), libraries });
-        }
-    }
-    clients
 }
 
 #[cfg(test)]

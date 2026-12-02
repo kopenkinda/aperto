@@ -21,12 +21,12 @@ use aperto_core::model::{self, Engine, Game, Kind, Place, PlaceApp, Slot};
 use aperto_core::windows::rating::CrossoverRating;
 use aperto_core::{Aperto, Snapshot};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::select::SelectEvent;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
-use gpui_kit::component::Disableable as _;
 use gpui_kit::{prelude::*, *};
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
@@ -166,22 +166,34 @@ impl GamePage {
             }),
             cx.subscribe(&plugin_search, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&artwork_url, |_, _, _: &InputEvent, cx| cx.notify()),
-            cx.subscribe_in(&runtime.select, window, |this, _, SelectEvent::Confirm(value): &SelectEvent<_>, window, cx| {
-                if let Some(version) = value.clone() {
-                    this.change_runtime(version, window, cx);
-                }
-            }),
-            cx.subscribe_in(&place.select, window, |this, _, SelectEvent::Confirm(value): &SelectEvent<_>, window, cx| {
-                let place = value.as_deref().and_then(common::place_from_key);
-                this.change_place(place, window, cx);
-            }),
+            cx.subscribe_in(
+                &runtime.select,
+                window,
+                |this, _, SelectEvent::Confirm(value): &SelectEvent<_>, window, cx| {
+                    if let Some(version) = value.clone() {
+                        this.change_runtime(version, window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &place.select,
+                window,
+                |this, _, SelectEvent::Confirm(value): &SelectEvent<_>, window, cx| {
+                    let place = value.as_deref().and_then(common::place_from_key);
+                    this.change_place(place, window, cx);
+                },
+            ),
         ];
         for (index, picker) in options.iter().enumerate() {
-            subscriptions.push(cx.subscribe_in(&picker.select, window, move |this, _, SelectEvent::Confirm(value): &SelectEvent<_>, window, cx| {
-                if let Some(choice) = value.as_deref().and_then(|value| value.parse().ok()) {
-                    this.choose_option(index, choice, window, cx);
-                }
-            }));
+            subscriptions.push(cx.subscribe_in(
+                &picker.select,
+                window,
+                move |this, _, SelectEvent::Confirm(value): &SelectEvent<_>, window, cx| {
+                    if let Some(choice) = value.as_deref().and_then(|value| value.parse().ok()) {
+                        this.choose_option(index, choice, window, cx);
+                    }
+                },
+            ));
         }
         let mut page = Self {
             state,
@@ -305,8 +317,12 @@ impl GamePage {
         let text = self.flags.read(cx).value().to_string();
         for (index, option) in [&model::UNITY_DISPLAY, &model::UNITY_GRAPHICS].into_iter().enumerate() {
             let chosen = model::chosen_option(option, &text);
-            let mut choices: Vec<common::Choice> =
-                option.choices.iter().enumerate().map(|(index, choice)| common::Choice::new(index.to_string(), choice.label)).collect();
+            let mut choices: Vec<common::Choice> = option
+                .choices
+                .iter()
+                .enumerate()
+                .map(|(index, choice)| common::Choice::new(index.to_string(), choice.label))
+                .collect();
             if chosen.is_none() {
                 choices.push(common::Choice { disabled: true, ..common::Choice::new("custom", "Custom") });
             }
@@ -352,7 +368,8 @@ impl GamePage {
         self.name.update(cx, |input, cx| input.set_value(name, window, cx));
         self.flags.update(cx, |input, cx| {
             input.set_value(flags, window, cx);
-            let placeholder = if game.kind() == Kind::Nwjs { "--force-device-scale-factor=1" } else { "-screen-width\n1920" };
+            let placeholder =
+                if game.kind() == Kind::Nwjs { "--force-device-scale-factor=1" } else { "-screen-width\n1920" };
             input.set_placeholder(placeholder, window, cx);
         });
         self.tags.update(cx, |editor, cx| editor.set_tags(tags, cx));
@@ -366,17 +383,25 @@ impl GamePage {
         } else {
             // Unknown engines just get no controls; the flags text still works.
             let id = game.id.clone();
-            self.lookup(cx, move |core| core.game(&id).map(|game| aperto_core::windows::engine(&game)), |this, engine| this.engine = engine);
+            self.lookup(
+                cx,
+                move |core| core.game(&id).map(|game| aperto_core::windows::engine(&game)),
+                |this, engine| this.engine = engine,
+            );
         }
         // Games that run through CrossOver show how well CodeWeavers rates them.
         if game.steam.is_some() || game.kind() == Kind::Windows {
             let name = game.name.clone();
-            self.lookup(cx, move |core| aperto_core::windows::rating::rating(core, &name), |this, rating| this.rating = rating);
+            self.lookup(
+                cx,
+                move |core| aperto_core::windows::rating::rating(core, &name),
+                |this, rating| this.rating = rating,
+            );
         }
-        if let Some((id, mode)) = self.pending_delete.take() {
-            if id == game.id {
-                self.start_delete(mode, window, cx);
-            }
+        if let Some((id, mode)) = self.pending_delete.take()
+            && id == game.id
+        {
+            self.start_delete(mode, window, cx);
         }
     }
 
@@ -385,7 +410,9 @@ impl GamePage {
             return;
         }
         let id = game.id.clone();
-        let task = self.state.update(cx, |state, cx| state.command(cx, move |core| aperto_core::meta::plugins::plugins(core, &id)));
+        let task = self
+            .state
+            .update(cx, |state, cx| state.command(cx, move |core| aperto_core::meta::plugins::plugins(core, &id)));
         let id = game.id.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -455,12 +482,22 @@ impl GamePage {
         .detach();
     }
 
-    fn act(&mut self, window: &mut Window, cx: &mut Context<Self>, work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<()> + Send + 'static) {
+    fn act(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<()> + Send + 'static,
+    ) {
         self.run(window, cx, work, |_, (), _, _| {});
     }
 
     /// Queues a settings save after the page's earlier ones.
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>, work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<()> + Send + 'static) {
+    fn save(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<()> + Send + 'static,
+    ) {
         self.queue.push_back(Box::new(work));
         self.next_save(window, cx);
     }
@@ -543,7 +580,11 @@ impl GamePage {
         let current = self.game(cx).and_then(|game| game.runtime.clone());
         self.downgraded = current.is_some_and(|current| model::compare_versions(&version, &current).is_lt());
         self.pending.runtime = Some(Some(version.clone()));
-        self.update_game(aperto_core::library::GameChanges { runtime: Some(Some(version)), ..Default::default() }, window, cx);
+        self.update_game(
+            aperto_core::library::GameChanges { runtime: Some(Some(version)), ..Default::default() },
+            window,
+            cx,
+        );
     }
 
     fn change_place(&mut self, place: Option<Place>, window: &mut Window, cx: &mut Context<Self>) {
@@ -593,15 +634,20 @@ impl GamePage {
             self.open_confirm(mode, window, cx);
             return;
         }
-        self.run(window, cx, move |core| aperto_core::library::folder_to_trash(core, &id), |this, folder, window, cx| {
-            this.trash_folder = Some(folder);
-            this.open_confirm(DeleteMode::Trash, window, cx);
-        });
+        self.run(
+            window,
+            cx,
+            move |core| aperto_core::library::folder_to_trash(core, &id),
+            |this, folder, window, cx| {
+                this.trash_folder = Some(folder);
+                this.open_confirm(DeleteMode::Trash, window, cx);
+            },
+        );
     }
 
     fn toggle_play(&mut self, via: aperto_core::launch::Via, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.game_id.clone() else { return };
-        if self.state.read(cx).snapshot.is_running(&id) {
+        if self.state.read(cx).snapshot.is_active(&id) {
             self.act(window, cx, move |core| aperto_core::launch::stop(core, &id));
         } else {
             self.act(window, cx, move |core| aperto_core::launch::launch(core, &id, via));
@@ -666,7 +712,9 @@ impl GamePage {
                     .on_click(move |_, _, cx| {
                         if let Some(sidebar) = &sidebar {
                             let has_folder = folder.is_some();
-                            sidebar.update(cx, |sidebar, cx| if has_folder { sidebar.scan(cx) } else { sidebar.choose_games_folder(cx) });
+                            sidebar.update(cx, |sidebar, cx| {
+                                if has_folder { sidebar.scan(cx) } else { sidebar.choose_games_folder(cx) }
+                            });
                         }
                     }),
             )
@@ -684,7 +732,9 @@ enum Toggle {
 fn runtime_choices(snapshot: &Snapshot) -> common::Groups {
     let mut versions: Vec<&str> = snapshot.library.runtimes.iter().map(|runtime| runtime.version.as_str()).collect();
     versions.sort_by(|a, b| model::compare_versions(b, a));
-    common::Groups::flat(versions.into_iter().map(|version| common::Choice::new(version, format!("NW.js {version}"))).collect())
+    common::Groups::flat(
+        versions.into_iter().map(|version| common::Choice::new(version, format!("NW.js {version}"))).collect(),
+    )
 }
 
 impl Render for GamePage {

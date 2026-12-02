@@ -12,13 +12,8 @@ use aperto_core::launch::{self, Via, shortcuts};
 use futures::StreamExt as _;
 use gpui_kit::*;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 actions!(aperto, [About, Quit, OpenSettings, CloseWindow, Minimize, Zoom, Hide, HideOthers, ShowAll]);
-
-/// How long quitting waits for stopped games to record their playtime and for cancelled
-/// downloads to clean up (Electron waited a fixed second, which could lose the playtime).
-const QUIT_WAIT: Duration = Duration::from_secs(5);
 
 /// Set once quitting is decided, so a second Cmd-Q quits without asking again.
 static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -58,13 +53,12 @@ fn main() {
         cx.on_action(|_: &CloseWindow, cx| window::with_active_window(cx, |window| window.remove_window()));
         cx.on_action(|_: &Minimize, cx| window::with_active_window(cx, |window| window.minimize_window()));
         cx.on_action(|_: &Zoom, cx| window::with_active_window(cx, |window| window.zoom_window()));
-        // Dock Quit, logout and shutdown skip the Quit action and its prompt. Games still get
-        // the time to record their playtime; then the appQuit hook starts.
+        // Every quit ends here, including Dock Quit, logout and shutdown, which skip the Quit
+        // action and its prompt. Games get the time to record their playtime (up to 5 s; Electron
+        // waited a fixed second, which could lose it), then the appQuit hook starts.
         cx.on_app_quit(|cx| {
+            QUITTING.store(true, Ordering::Relaxed);
             if let Some(core) = AppState::global(cx).read(cx).core.clone() {
-                if !QUITTING.swap(true, Ordering::Relaxed) {
-                    stop_and_wait(&core);
-                }
                 core.quit();
             }
             async {}
@@ -144,7 +138,10 @@ fn step_aside(state: &Entity<AppState>, cx: &mut App) {
         cx.defer(move |cx| {
             for handle in windows {
                 handle
-                    .update(cx, |_, window, _| if running { window.minimize_window() } else { window.activate_window() })
+                    .update(
+                        cx,
+                        |_, window, _| if running { window.minimize_window() } else { window.activate_window() },
+                    )
                     .ok();
             }
             if !running {
@@ -158,7 +155,7 @@ fn step_aside(state: &Entity<AppState>, cx: &mut App) {
 /// Our Quit asks first while games run or anything downloads (runtimes and store games).
 fn quit(cx: &mut App) {
     match AppState::global(cx).read(cx).core.clone() {
-        Some(core) if !QUITTING.load(Ordering::Relaxed) && busy(&core) => {
+        Some(core) if !QUITTING.load(Ordering::Relaxed) && core.busy() => {
             window::with_main_window(cx, move |window, cx| {
                 let answer = window.prompt(
                     PromptLevel::Info,
@@ -168,36 +165,14 @@ fn quit(cx: &mut App) {
                     cx,
                 );
                 cx.spawn(async move |cx| {
-                    if answer.await != Ok(1) || QUITTING.swap(true, Ordering::Relaxed) {
-                        return;
+                    if answer.await == Ok(1) {
+                        cx.update(|cx| cx.quit());
                     }
-                    cx.background_executor().spawn(async move { stop_and_wait(&core) }).await;
-                    cx.update(|cx| cx.quit());
                 })
                 .detach();
             });
         }
         _ => cx.quit(),
-    }
-}
-
-/// Quitting now would cut off a running game or a download.
-fn busy(core: &Aperto) -> bool {
-    !core.sessions.running().is_empty()
-        || !core.runtime_downloads.list().is_empty()
-        || !core.downloads.list().is_empty()
-}
-
-/// Stops every game and cancels every download, then waits (at most [`QUIT_WAIT`]) until the
-/// games have recorded their playtime and the downloads have removed their staging folders.
-/// Blocking.
-fn stop_and_wait(core: &Aperto) {
-    core.sessions.stop_all();
-    core.runtime_downloads.cancel_all();
-    core.downloads.cancel_all();
-    let deadline = Instant::now() + QUIT_WAIT;
-    while busy(core) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -242,11 +217,7 @@ fn link_failure(core: &Aperto, id: &str, error: &anyhow::Error) -> (String, Opti
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's glob (with test-support) shadows `#[test]`.
-    use super::{Aperto, Duration, busy, link_failure, stop_and_wait};
-    use aperto_core::launch::sessions::Session;
-    use aperto_core::model::StoreSite;
-    use aperto_core::stores::downloads::StoreDownload;
-    use aperto_core::task::Cancel;
+    use super::{Aperto, link_failure};
     use std::sync::Arc;
 
     const ID: &str = "0c7b4a4e-7d2b-4e43-9c41-3f1f2a6b9d10";
@@ -257,41 +228,6 @@ mod tests {
         std::fs::write(dir.path().join("library.json"), library).unwrap();
         let core = Aperto::open(dir.path()).unwrap();
         (dir, core)
-    }
-
-    #[test]
-    fn stop_and_quit_waits_for_games_to_record_and_downloads_to_stop() {
-        let (_dir, core) = open("");
-        // A game that takes a while to close and record, as a real session does (exit + 1 s).
-        let session_core = Arc::clone(&core);
-        let stop = Box::new(move || {
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
-                session_core.sessions.map.lock().unwrap().remove(ID);
-            });
-        });
-        core.sessions.map.lock().unwrap().insert(ID.into(), Session { place: None, stopped: false, stop: Some(stop) });
-        // A store download that removes itself once it sees the cancel.
-        let cancel = Cancel::new();
-        let download = StoreDownload {
-            site: StoreSite::Gog,
-            game_id: "1".into(),
-            title: "Moon Road".into(),
-            detail: String::new(),
-            progress: None,
-        };
-        core.downloads.list.lock().unwrap().push((download, cancel.clone()));
-        let download_core = Arc::clone(&core);
-        std::thread::spawn(move || {
-            while !cancel.is_cancelled() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            download_core.downloads.list.lock().unwrap().clear();
-        });
-
-        assert!(busy(&core));
-        stop_and_wait(&core);
-        assert!(!busy(&core));
     }
 
     #[test]

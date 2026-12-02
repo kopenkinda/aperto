@@ -2,6 +2,7 @@
 //! views headlessly (gpui-cookbook.md §16). Module ownership: `.scratch/rewrite/CONTRACT.md`.
 
 pub mod platform;
+pub mod prefs;
 pub mod state;
 pub mod theme;
 pub mod ui;

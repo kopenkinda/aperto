@@ -58,7 +58,12 @@ pub fn wine_args(bottle: &str, args: &[String], run: Run) -> Vec<String> {
         Run::Game => &["--dll", "winemenubuilder.exe=d"],
         Run::Tool => &["--no-gui", "--cx-app"],
     };
-    ["--bottle", bottle, "--no-update"].iter().chain(mode).map(|arg| arg.to_string()).chain(args.iter().cloned()).collect()
+    ["--bottle", bottle, "--no-update"]
+        .iter()
+        .chain(mode)
+        .map(|arg| arg.to_string())
+        .chain(args.iter().cloned())
+        .collect()
 }
 
 /// CrossOver is installed and the bottle is still there.
@@ -79,7 +84,8 @@ pub fn prepare_bottle(core: &Aperto, game: &Game, bottle: &str) -> Result<()> {
     // Wine reads the mode once per bottle, not per program, so games sharing a bottle share it.
     let wanted = game.high_resolution.unwrap_or(false);
     let place = Place { app: PlaceApp::Crossover, name: bottle.to_string() };
-    let conflict = super::sharing(core, game, &place).into_iter().find(|other| other.high_resolution.unwrap_or(false) != wanted);
+    let conflict =
+        super::sharing(core, game, &place).into_iter().find(|other| other.high_resolution.unwrap_or(false) != wanted);
     if let Some(other) = conflict {
         bail!("Close {} first. High resolution mode applies to the whole \"{bottle}\" bottle.", other.name);
     }
@@ -88,7 +94,8 @@ pub fn prepare_bottle(core: &Aperto, game: &Game, bottle: &str) -> Result<()> {
         return Ok(());
     }
     let value = if wanted { "y" } else { "n" };
-    let change = ["reg.exe", "add", "HKCU\\Software\\Wine\\Mac Driver", "/v", "RetinaMode", "/t", "REG_SZ", "/d", value, "/f"];
+    let change =
+        ["reg.exe", "add", "HKCU\\Software\\Wine\\Mac Driver", "/v", "RetinaMode", "/t", "REG_SZ", "/d", value, "/f"];
     if !run_tool(&wine_args(bottle, &change.map(String::from), Run::Tool), Duration::from_secs(60)) {
         bail!("CrossOver could not change the bottle's high resolution mode.");
     }
@@ -97,7 +104,8 @@ pub fn prepare_bottle(core: &Aperto, game: &Game, bottle: &str) -> Result<()> {
 
 /// Runs CrossOver's wine to the end; false when it fails or outlives `timeout` (then it is killed).
 fn run_tool(args: &[String], timeout: Duration) -> bool {
-    let spawned = Command::new(WINE).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let spawned =
+        Command::new(WINE).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let Ok(mut child) = spawned else { return false };
     let deadline = Instant::now() + timeout;
     loop {
@@ -225,9 +233,16 @@ pub fn end_programs_in(bottle: &str, folder: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Steam games installed inside bottles (only with CrossOver).
-pub fn bottle_steam_games() -> Vec<Candidate> {
-    let mut games = Vec::new();
+/// Steam installed in a CrossOver bottle: its `steam.exe` and its resolved library folders.
+pub struct BottleSteam {
+    pub bottle: String,
+    pub exe: PathBuf,
+    pub libraries: Vec<PathBuf>,
+}
+
+/// Every bottle's Steam client.
+pub fn bottle_steam_clients() -> Vec<BottleSteam> {
+    let mut clients = Vec::new();
     for bottle in list_bottles().unwrap_or_default() {
         for programs in ["Program Files (x86)", "Program Files"] {
             let client = bottles_folder().join(&bottle).join("drive_c").join(programs).join("Steam");
@@ -245,26 +260,35 @@ pub fn bottle_steam_games() -> Vec<Candidate> {
                     libraries.push(library);
                 }
             }
-            let steam_exe = client.join("steam.exe").to_string_lossy().into_owned();
-            for app in libraries.iter().flat_map(|library| installed_apps(library)) {
-                let executable = main_executable(&app.folder, &app.name);
-                games.push(Candidate {
-                    kind: Kind::Windows,
-                    executable: executable.clone(),
-                    folder: app.folder.clone(),
-                    root: app.folder,
-                    name: app.name,
-                    confirmed: true,
-                    artwork: executable,
-                    steam: Some(SteamInstall {
-                        app_id: app.app_id,
-                        bottle: bottle.clone(),
-                        installdir: app.installdir,
-                        client: steam_exe.clone(),
-                    }),
-                    steam_app_id: None,
-                });
-            }
+            clients.push(BottleSteam { bottle: bottle.clone(), exe: client.join("steam.exe"), libraries });
+        }
+    }
+    clients
+}
+
+/// Steam games installed inside bottles (only with CrossOver).
+pub fn bottle_steam_games() -> Vec<Candidate> {
+    let mut games = Vec::new();
+    for BottleSteam { bottle, exe, libraries } in bottle_steam_clients() {
+        let steam_exe = exe.to_string_lossy().into_owned();
+        for app in libraries.iter().flat_map(|library| installed_apps(library)) {
+            let executable = main_executable(&app.folder, &app.name);
+            games.push(Candidate {
+                kind: Kind::Windows,
+                executable: executable.clone(),
+                folder: app.folder.clone(),
+                root: app.folder,
+                name: app.name,
+                confirmed: true,
+                artwork: executable,
+                steam: Some(SteamInstall {
+                    app_id: app.app_id,
+                    bottle: bottle.clone(),
+                    installdir: app.installdir,
+                    client: steam_exe.clone(),
+                }),
+                steam_app_id: None,
+            });
         }
     }
     games
@@ -274,7 +298,8 @@ pub fn bottle_steam_games() -> Vec<Candidate> {
 /// editor, launcher or installer; the one named like the game, else the largest.
 fn main_executable(folder: &Path, name: &str) -> Option<PathBuf> {
     static TOOLS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)editor|launcher|setup|config|crash|report|unins|redist|dxweb|vc_?redist|helper|updater").unwrap()
+        Regex::new(r"(?i)editor|launcher|setup|config|crash|report|unins|redist|dxweb|vc_?redist|helper|updater")
+            .unwrap()
     });
     let name = letters(name);
     let mut executables: Vec<(bool, u64, PathBuf)> = std::fs::read_dir(folder)

@@ -2,8 +2,7 @@
 //! `<data>/ui.json` (Electron kept them in localStorage). Owner: ui-main.
 
 use aperto_core::model::{Sort, SortOrder};
-// The app crate has no serde_json of its own yet; GPUI's copy is the same crate.
-use gpui_kit::private::serde_json::{self, Value, json};
+use serde_json::{Value, json};
 use std::path::Path;
 
 #[derive(Clone, Debug, Default, PartialEq)]

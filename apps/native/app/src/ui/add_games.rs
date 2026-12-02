@@ -38,8 +38,9 @@ pub struct AddGames {
     accounts: Vec<Entity<AccountRow>>,
     /// The signed-in store's games; `None` while reading.
     games: Option<Vec<OwnedGame>>,
-    /// Which store (and adult setting) `games` belongs to; a newer read replaces an older one.
-    loaded: Option<(StoreSite, bool)>,
+    /// Which store, adult setting and account `games` belongs to; a newer read replaces an
+    /// older one.
+    loaded: Option<(StoreSite, bool, AccountState)>,
     generation: usize,
     query: Entity<InputState>,
     scroll: UniformListScrollHandle,
@@ -61,7 +62,8 @@ impl AddGames {
         cx.default_global::<LastStore>().0 = Some(store);
         let task = cx.new(|_| TaskState::default());
         let query = cx.new(|cx| InputState::new(window, cx));
-        let accounts = StoreSite::ALL.into_iter().map(|store| cx.new(|cx| AccountRow::new(store, false, window, cx))).collect();
+        let accounts =
+            StoreSite::ALL.into_iter().map(|store| cx.new(|cx| AccountRow::new(store, false, window, cx))).collect();
         let _subscriptions = vec![
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.sync(window, cx);
@@ -99,15 +101,15 @@ impl AddGames {
     }
 
     /// Reads the owned games when a signed-in store is shown whose list is not loaded, also after
-    /// adult content changes (Electron kept the old list, SUSPECT).
+    /// adult content or the account changes (Electron kept the old list, SUSPECT).
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot = &self.state.read(cx).snapshot;
-        let key = (self.store, snapshot.library.adult());
+        let key = (self.store, snapshot.library.adult(), snapshot.account(self.store));
         if !snapshot.account(self.store).is_signed_in() {
             self.loaded = None;
             return;
         }
-        if self.loaded == Some(key) {
+        if self.loaded.as_ref() == Some(&key) {
             return;
         }
         self.loaded = Some(key);
@@ -150,15 +152,22 @@ impl AddGames {
         .detach();
     }
 
-    fn from_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_from_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.close_dialog(cx);
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
         let handle = window.window_handle();
         let state = self.state.clone();
         cx.spawn(async move |_, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(folder) = paths.into_iter().next() else { return };
-            let job = state.update(cx, |state, cx| state.command(cx, move |core| aperto_core::library::add_games_from(core, &folder)));
+            let job = state.update(cx, |state, cx| {
+                state.command(cx, move |core| aperto_core::library::add_games_from(core, &folder))
+            });
             if let Err(error) = job.await
                 && let Some(message) = widgets::shown_error(&error)
             {
@@ -194,7 +203,12 @@ impl AddGames {
         self.games.iter().flatten().filter(|game| game.title.to_lowercase().contains(&query)).cloned().collect()
     }
 
-    fn render_rows(&mut self, range: std::ops::Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let games = self.shown_games(cx);
         let snapshot = self.state.read(cx).snapshot.clone();
         let has_folder = snapshot.library.games_folder.is_some();
@@ -202,7 +216,8 @@ impl AddGames {
             .filter_map(|index| games.get(index).cloned().map(|game| (index, game)))
             .map(|(index, game)| {
                 let theme = cx.theme().clone();
-                let download = snapshot.store_downloads.iter().find(|item| item.site == game.site && item.game_id == game.game_id);
+                let download =
+                    snapshot.store_downloads.iter().find(|item| item.site == game.site && item.game_id == game.game_id);
                 let in_library = game.site.site().is_some_and(|site| {
                     snapshot.library.games.iter().any(|item| item.link(site).is_some_and(|link| link.id == game.page))
                 });
@@ -215,8 +230,12 @@ impl AddGames {
                         .join(" · "),
                 };
                 // Games without a Mac version would run through CrossOver.
-                let windows_only = game.platforms.contains(&Platform::Windows) && !game.platforms.contains(&Platform::Mac);
-                let stars = windows_only.then(|| self.rating(&game.title, cx)).flatten().map(|rating| stars(index, &rating, cx));
+                let windows_only =
+                    game.platforms.contains(&Platform::Windows) && !game.platforms.contains(&Platform::Mac);
+                let stars = windows_only
+                    .then(|| self.rating(&game.title, cx))
+                    .flatten()
+                    .map(|rating| stars(index, &rating, cx));
                 let action = if download.is_some() {
                     let (site, game_id) = (game.site, game.game_id.clone());
                     let group: SharedString = format!("stop-{index}").into();
@@ -228,8 +247,17 @@ impl AddGames {
                                 .small()
                                 .accessibility_label(format!("Stop downloading {}", game.title))
                                 .tooltip("Stop")
-                                .child(div().group_hover(group.clone(), |style| style.hidden()).child(Spinner::new().small()))
-                                .child(div().hidden().group_hover(group, |style| style.flex()).child(Icon::new(IconName::X).size(px(16.))))
+                                .child(
+                                    div()
+                                        .group_hover(group.clone(), |style| style.hidden())
+                                        .child(Spinner::new().small()),
+                                )
+                                .child(
+                                    div()
+                                        .hidden()
+                                        .group_hover(group, |style| style.flex())
+                                        .child(Icon::new(IconName::X).size(px(16.))),
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(core) = &this.state.read(cx).core {
                                         core.downloads.stop(site, &game_id);
@@ -258,7 +286,12 @@ impl AddGames {
                         .disabled(site != StoreSite::Steam && !has_folder)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let id = id.clone();
-                            widgets::run(&this.task, cx, move |core| stores::downloads::download_owned(core, site, &id), |_, _| {});
+                            widgets::run(
+                                &this.task,
+                                cx,
+                                move |core| stores::downloads::download_owned(core, site, &id),
+                                |_, _| {},
+                            );
                         }))
                         .into_any_element()
                 };
@@ -283,7 +316,9 @@ impl AddGames {
                                     .flex_1()
                                     .min_w_0()
                                     .child(div().truncate().font_weight(FontWeight::MEDIUM).child(game.title.clone()))
-                                    .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(subline)),
+                                    .child(
+                                        div().truncate().text_xs().text_color(theme.muted_foreground).child(subline),
+                                    ),
                             )
                             .children(stars)
                             .child(action),
@@ -310,7 +345,15 @@ impl AddGames {
                 )
             };
             parts.push(
-                div().rounded(px(8.)).bg(theme.muted.opacity(0.6)).px_3().py_2().text_xs().text_color(theme.muted_foreground).child(notice).into_any_element(),
+                div()
+                    .rounded(px(8.))
+                    .bg(theme.muted.opacity(0.6))
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(notice)
+                    .into_any_element(),
             );
         }
         parts.extend(widgets::error_alert("add-games-error", &error, cx));
@@ -318,7 +361,9 @@ impl AddGames {
             None => parts.push(widgets::loading("Reading your library…", cx)),
             Some(games) if games.is_empty() => {
                 if error.is_none() {
-                    parts.push(widgets::muted(format!("This account owns no games on {name} yet."), cx).into_any_element());
+                    parts.push(
+                        widgets::muted(format!("This account owns no games on {name} yet."), cx).into_any_element(),
+                    );
                 }
             }
             Some(_) => {
@@ -334,7 +379,11 @@ impl AddGames {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .child(uniform_list("owned-games", count, cx.processor(Self::render_rows)).track_scroll(&self.scroll).size_full())
+                        .child(
+                            uniform_list("owned-games", count, cx.processor(Self::render_rows))
+                                .track_scroll(&self.scroll)
+                                .size_full(),
+                        )
                         .into_any_element(),
                 );
             }
@@ -347,7 +396,10 @@ impl AddGames {
 fn stars(index: usize, rating: &CrossoverRating, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground.opacity(0.5);
     let url = rating.url.clone();
-    let tooltip = format!("CodeWeavers rates {} {} of 5 in CrossOver on Mac.\nClick to open its page.", rating.title, rating.stars);
+    let tooltip = format!(
+        "CodeWeavers rates {} {} of 5 in CrossOver on Mac.\nClick to open its page.",
+        rating.title, rating.stars
+    );
     div()
         .id(("stars", index))
         .mr_1()
@@ -358,9 +410,11 @@ fn stars(index: usize, rating: &CrossoverRating, cx: &App) -> AnyElement {
         .hover(|style| style.opacity(0.8))
         .children((1..=5).map(|star| {
             let filled = star <= rating.stars;
-            Icon::new(if filled { IconName::StarFill } else { IconName::Star })
-                .size(px(12.))
-                .text_color(if filled { palette::amber_400() } else { muted })
+            Icon::new(if filled { IconName::StarFill } else { IconName::Star }).size(px(12.)).text_color(if filled {
+                palette::amber_400()
+            } else {
+                muted
+            })
         }))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx))
         .on_click(move |_, _, cx| cx.open_url(&url))
@@ -378,22 +432,44 @@ impl Render for AddGames {
             .into_iter()
             .map(|item| {
                 let sign_in = matches!(snapshot.account(item), AccountState::SignedOut | AccountState::Expired { .. })
-                    .then(|| div().text_xs().font_weight(FontWeight::NORMAL).text_color(theme.muted_foreground).child("Sign in").into_any_element());
-                widgets::nav_item(("store", item as usize), widgets::store_logo(item, px(16.)), item.label(), sign_in, item == store, cx)
-                    .on_click(cx.listener(move |this, _, window, cx| this.select(item, window, cx)))
-                    .into_any_element()
+                    .then(|| {
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(theme.muted_foreground)
+                            .child("Sign in")
+                            .into_any_element()
+                    });
+                widgets::nav_item(
+                    ("store", item as usize),
+                    crate::ui::common::site_logo(item.as_str(), true).size(px(16.)).into_any_element(),
+                    item.label(),
+                    sign_in,
+                    item == store,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.select(item, window, cx)))
+                .into_any_element()
             })
             .collect();
         nav.push(
-            widgets::nav_item("from-folder", widgets::nav_icon(IconName::FolderPlus, cx), "From a folder…", None, false, cx)
-                .mt_auto()
-                .on_click(cx.listener(|this, _, window, cx| this.from_folder(window, cx)))
-                .into_any_element(),
+            widgets::nav_item(
+                "from-folder",
+                widgets::nav_icon(IconName::FolderPlus, cx),
+                "From a folder…",
+                None,
+                false,
+                cx,
+            )
+            .mt_auto()
+            .on_click(cx.listener(|this, _, window, cx| this.add_from_folder(window, cx)))
+            .into_any_element(),
         );
         let description = if !signed_in {
             format!("Sign in to {} to add the games you own.", store.label())
         } else if store == StoreSite::Steam {
-            "Steam installs the game, the Mac version when there is one; it joins the library when Steam finishes.".into()
+            "Steam installs the game, the Mac version when there is one; it joins the library when Steam finishes."
+                .into()
         } else if snapshot.library.games_folder.is_some() {
             "Downloads the Mac version when there is one, or else the Windows one, into the games folder.".into()
         } else {

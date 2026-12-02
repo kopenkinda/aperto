@@ -47,7 +47,8 @@ fn write_shortcut(folder: &Path, id: &str, name: &str, icon: Option<&Path>) -> R
     fs::create_dir_all(app.join("Contents/MacOS"))?;
     fs::create_dir_all(app.join("Contents/Resources"))?;
     let has_icon = icon.is_some_and(|icon| to_icns(icon, &app.join("Contents/Resources/icon.icns")).is_ok());
-    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let escape =
+        |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let icon_key = if has_icon { "<key>CFBundleIconFile</key><string>icon</string>" } else { "" };
     fs::write(
         app.join("Contents/Info.plist"),
@@ -93,7 +94,17 @@ fn to_icns(image: &Path, icns: &Path) -> Result<()> {
             let out = iconset.join(format!("icon_{points}x{points}{suffix}.png"));
             run_tool(
                 "/usr/bin/sips",
-                &["-s", "format", "png", "-z", &pixels, &pixels, &image.to_string_lossy(), "--out", &out.to_string_lossy()],
+                &[
+                    "-s",
+                    "format",
+                    "png",
+                    "-z",
+                    &pixels,
+                    &pixels,
+                    &image.to_string_lossy(),
+                    "--out",
+                    &out.to_string_lossy(),
+                ],
             )?;
         }
     }

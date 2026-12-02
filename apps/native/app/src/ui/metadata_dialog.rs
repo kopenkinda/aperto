@@ -21,7 +21,9 @@ pub fn open(game_id: String, site: Site, window: &mut Window, cx: &mut App) {
     }
     let Some(game) = AppState::global(cx).read(cx).snapshot.game(&game_id).cloned() else { return };
     let view = cx.new(|cx| LinkDialog::new(game, site, window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| dialog.w(px(576.)).p_0().rounded(px(14.)).bg(cx.theme().popover).child(view.clone()));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        dialog.w(px(576.)).p_0().rounded(px(14.)).bg(cx.theme().popover).child(view.clone())
+    });
 }
 
 struct LinkDialog {
@@ -153,8 +155,10 @@ impl LinkDialog {
                     Ok(details) => {
                         let game = this.game(cx);
                         let blocked = this.state.read(cx).snapshot.library.blocked().to_vec();
-                        let found: Vec<String> = details.tags.into_iter().filter(|tag| !blocked.contains(tag)).collect();
-                        this.banner = details.banner.or_else(|| this.selected.as_ref().and_then(|choice| choice.banner.clone()));
+                        let found: Vec<String> =
+                            details.tags.into_iter().filter(|tag| !blocked.contains(tag)).collect();
+                        this.banner =
+                            details.banner.or_else(|| this.selected.as_ref().and_then(|choice| choice.banner.clone()));
                         // Ticked only for games without a banner, so a chosen one is not replaced by accident.
                         this.use_banner = game.banner.is_none();
                         this.chosen = found.iter().filter(|tag| !game.tags.contains(tag)).cloned().collect();
@@ -188,9 +192,14 @@ impl LinkDialog {
             banner: self.banner.clone().filter(|_| self.use_banner),
         };
         let handle = window.window_handle();
-        widgets::run(&self.task, cx, move |core| linking::apply_metadata(core, apply), move |(), cx| {
-            handle.update(cx, |_, window, cx| window.close_dialog(cx)).ok();
-        });
+        widgets::run(
+            &self.task,
+            cx,
+            move |core| linking::apply_metadata(core, apply),
+            move |(), cx| {
+                handle.update(cx, |_, window, cx| window.close_dialog(cx)).ok();
+            },
+        );
     }
 
     fn match_row(&self, index: usize, item: &MetadataMatch, cx: &mut Context<Self>) -> AnyElement {
@@ -217,7 +226,9 @@ impl LinkDialog {
                     .min_w_0()
                     .child(div().truncate().font_weight(FontWeight::MEDIUM).child(item.title.clone()))
                     .when(!item.detail.is_empty() && item.site != Site::Steam, |column| {
-                        column.child(div().truncate().text_xs().text_color(theme.muted_foreground).child(item.detail.clone()))
+                        column.child(
+                            div().truncate().text_xs().text_color(theme.muted_foreground).child(item.detail.clone()),
+                        )
                     }),
             )
             .when(selected, |row| row.child(Icon::new(IconName::Check).size(px(16.)).mr_1().text_color(theme.primary)))
@@ -238,7 +249,13 @@ impl Render for LinkDialog {
         let matches: Vec<AnyElement> = match self.matches.clone() {
             None => vec![widgets::loading("Searching…", cx)],
             Some(found) if found.is_empty() => {
-                vec![widgets::muted(format!("Nothing found. Try a shorter name, or the title the game uses on {site}."), cx).into_any_element()]
+                vec![
+                    widgets::muted(
+                        format!("Nothing found. Try a shorter name, or the title the game uses on {site}."),
+                        cx,
+                    )
+                    .into_any_element(),
+                ]
             }
             Some(found) => found.iter().enumerate().map(|(index, item)| self.match_row(index, item, cx)).collect(),
         };
@@ -294,25 +311,30 @@ impl Render for LinkDialog {
                             .border_1()
                             .map(|chip| {
                                 if on {
-                                    chip.bg(theme.primary.opacity(0.15)).border_color(theme.primary.opacity(0.4)).text_color(theme.foreground)
+                                    chip.bg(theme.primary.opacity(0.15))
+                                        .border_color(theme.primary.opacity(0.4))
+                                        .text_color(theme.foreground)
                                 } else {
                                     chip.border_color(theme.foreground.opacity(0.1)).text_color(theme.muted_foreground)
                                 }
                             })
                             .child(tag.clone())
                             .when(has, |chip| {
-                                chip.opacity(0.6)
-                                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Already on this game").build(window, cx))
+                                chip.opacity(0.6).tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("Already on this game").build(window, cx)
+                                })
                             })
                             .when(!has, |chip| {
-                                chip.cursor_pointer().hover(|style| style.text_color(theme.foreground)).on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(at) = this.chosen.iter().position(|item| *item == toggled) {
-                                        this.chosen.remove(at);
-                                    } else {
-                                        this.chosen.push(toggled.clone());
-                                    }
-                                    cx.notify();
-                                }))
+                                chip.cursor_pointer().hover(|style| style.text_color(theme.foreground)).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(at) = this.chosen.iter().position(|item| *item == toggled) {
+                                            this.chosen.remove(at);
+                                        } else {
+                                            this.chosen.push(toggled.clone());
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
                             })
                     }))
                     .into_any_element(),
@@ -334,13 +356,25 @@ impl Render for LinkDialog {
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
-                        .child(Checkbox::new("use-banner").checked(self.use_banner).on_click(cx.listener(|this, on: &bool, _, cx| {
-                            this.use_banner = *on;
-                            cx.notify();
-                        })))
-                        .child(if game.banner.is_some() { "Replace the banner with this one" } else { "Use as banner" }),
+                        .child(Checkbox::new("use-banner").checked(self.use_banner).on_click(cx.listener(
+                            |this, on: &bool, _, cx| {
+                                this.use_banner = *on;
+                                cx.notify();
+                            },
+                        )))
+                        .child(if game.banner.is_some() {
+                            "Replace the banner with this one"
+                        } else {
+                            "Use as banner"
+                        }),
                 )
-                .child(div().rounded(px(10.)).overflow_hidden().when(!self.use_banner, |image| image.opacity(0.4)).child(image))
+                .child(
+                    div()
+                        .rounded(px(10.))
+                        .overflow_hidden()
+                        .when(!self.use_banner, |image| image.opacity(0.4))
+                        .child(image),
+                )
         });
 
         let label = if !added.is_empty() {
@@ -368,33 +402,44 @@ impl Render for LinkDialog {
                     .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
             );
 
-        let description = format!("Pick the game on {site}, then choose which of its tags to add and whether to use its banner.");
-        div().id("link-dialog").flex().flex_col().text_sm().child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .p_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .pr_8()
-                        .child(div().text_base().font_weight(FontWeight::MEDIUM).child(format!("Link {} on {site}", game.name)))
-                        .child(widgets::muted(description, cx)),
-                )
-                .children(widgets::error_alert("link-error", &error, cx))
-                .child(
-                    Input::new(&self.query)
-                        .id("link-search")
-                        .aria_label(format!("Search {site}"))
-                        .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground)),
-                )
-                .child(div().flex().flex_col().gap_1().children(matches))
-                .children(tags)
-                .children(banner),
-        )
-        .child(footer)
+        let description =
+            format!("Pick the game on {site}, then choose which of its tags to add and whether to use its banner.");
+        div()
+            .id("link-dialog")
+            .flex()
+            .flex_col()
+            .text_sm()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .pr_8()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(format!("Link {} on {site}", game.name)),
+                            )
+                            .child(widgets::muted(description, cx)),
+                    )
+                    .children(widgets::error_alert("link-error", &error, cx))
+                    .child(
+                        Input::new(&self.query)
+                            .id("link-search")
+                            .aria_label(format!("Search {site}"))
+                            .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground)),
+                    )
+                    .child(div().flex().flex_col().gap_1().children(matches))
+                    .children(tags)
+                    .children(banner),
+            )
+            .child(footer)
     }
 }

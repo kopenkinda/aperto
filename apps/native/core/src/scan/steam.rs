@@ -137,7 +137,10 @@ mod tests {
         let libraries = [dir.path().join("Empty"), library.clone()];
         assert_eq!(install_state(&libraries, "10"), None);
         manifest(1026, 500);
-        assert_eq!(install_state(&libraries, "10"), Some(InstallState { done: false, received: 500, total: Some(2000) }));
+        assert_eq!(
+            install_state(&libraries, "10"),
+            Some(InstallState { done: false, received: 500, total: Some(2000) })
+        );
         manifest(4, 2000);
         assert!(install_state(&libraries, "10").unwrap().done);
     }

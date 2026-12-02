@@ -7,11 +7,10 @@
 use crate::ui::{main_window::MainWindow, settings};
 use gpui_kit::{prelude::*, *};
 
-/// Handles of the single-instance windows.
+/// The main window's handle (Settings and every dialog open inside it).
 #[derive(Default)]
 pub struct Windows {
     pub main: Option<AnyWindowHandle>,
-    pub settings: Option<AnyWindowHandle>,
 }
 impl Global for Windows {}
 

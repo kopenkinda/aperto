@@ -50,6 +50,18 @@ impl Page {
         }
     }
 
+    /// The page's key in `<data>/ui.json`.
+    fn key(self) -> &'static str {
+        match self {
+            Page::Library => "library",
+            Page::Links => "links",
+            Page::Accounts => "accounts",
+            Page::Apps => "apps",
+            Page::Runtimes => "runtimes",
+            Page::Hooks => "hooks",
+        }
+    }
+
     fn icon(self) -> IconName {
         match self {
             Page::Library => IconName::Library,
@@ -62,10 +74,9 @@ impl Page {
     }
 }
 
-/// The last page shown (kept while the app runs) and the open dialog, if any.
+/// The open dialog, if any.
 #[derive(Default)]
 struct Memory {
-    page: Page,
     open: Option<WeakEntity<Settings>>,
 }
 impl Global for Memory {}
@@ -81,7 +92,14 @@ pub fn open(page: Option<Page>, window: &mut Window, cx: &mut App) {
         }
         return;
     }
-    let page = page.unwrap_or(cx.default_global::<Memory>().page);
+    let page = page.unwrap_or_else(|| {
+        let saved = AppState::global(cx)
+            .read(cx)
+            .core
+            .as_ref()
+            .and_then(|core| crate::prefs::load(&core.data_dir).settings_page);
+        Page::ALL.into_iter().find(|page| Some(page.key()) == saved.as_deref()).unwrap_or_default()
+    });
     let settings = cx.new(|cx| Settings::new(Some(page), window, cx));
     cx.default_global::<Memory>().open = Some(settings.downgrade());
     window.open_dialog(cx, move |dialog, window, cx| widgets::shell_dialog(dialog, window, cx).child(settings.clone()));
@@ -168,7 +186,10 @@ impl Settings {
                     _ => "",
                 };
                 let input = cx.new(|cx| {
-                    TextareaState::new(window, cx).auto_grow(3, 12).placeholder(placeholder).default_value(saved.clone())
+                    TextareaState::new(window, cx)
+                        .auto_grow(3, 12)
+                        .placeholder(placeholder)
+                        .default_value(saved.clone())
                 });
                 Hook { event, input, text: saved.clone(), saved, task: cx.new(|_| TaskState::default()) }
             })
@@ -181,7 +202,8 @@ impl Settings {
             cx.observe(&task, |_, _, cx| cx.notify()),
             cx.subscribe(&place, |this, _, event: &SelectEvent<Vec<Choice>>, cx| {
                 let SelectEvent::Confirm(Some(value)) = event else { return };
-                let (app, name) = value.split_once(':').map_or((None, String::new()), |(app, name)| (Some(app), name.to_string()));
+                let (app, name) =
+                    value.split_once(':').map_or((None, String::new()), |(app, name)| (Some(app), name.to_string()));
                 let bottle = (app == Some("crossover")).then(|| name.clone());
                 let wrapper = (app == Some("sikarugir")).then_some(name);
                 widgets::run(&this.task, cx, move |core| settings::set_default_place(core, bottle, wrapper), |_, _| {});
@@ -201,7 +223,8 @@ impl Settings {
                 _ => {}
             }));
         }
-        let accounts = StoreSite::ALL.into_iter().map(|store| cx.new(|cx| AccountRow::new(store, true, window, cx))).collect();
+        let accounts =
+            StoreSite::ALL.into_iter().map(|store| cx.new(|cx| AccountRow::new(store, true, window, cx))).collect();
         let tags = cx.new(|cx| TagManager::new(task.clone(), window, cx));
         let mut this = Self {
             state,
@@ -231,7 +254,9 @@ impl Settings {
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.save_hooks(cx);
         self.page = page;
-        cx.default_global::<Memory>().page = page;
+        if let Some(core) = &self.core {
+            crate::prefs::update(&core.data_dir, |prefs| prefs.settings_page = Some(page.key().into()));
+        }
         cx.notify();
     }
 
@@ -258,13 +283,18 @@ impl Settings {
 
     fn remove_component(&mut self, id: String, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        widgets::run(&self.task, cx, move |core| aperto_core::launch::components::remove_component(core, &id), move |list, cx| {
-            this.update(cx, |this, cx| {
-                this.components = Some(list);
-                cx.notify();
-            })
-            .ok();
-        });
+        widgets::run(
+            &self.task,
+            cx,
+            move |core| aperto_core::launch::components::remove_component(core, &id),
+            move |list, cx| {
+                this.update(cx, |this, cx| {
+                    this.components = Some(list);
+                    cx.notify();
+                })
+                .ok();
+            },
+        );
     }
 
     /// Follows the saved settings: select items and values, and hooks edited outside Aperto.
@@ -297,7 +327,8 @@ impl Settings {
         sync_select(&self.place, &mut self.place_items, items, &value, window, cx);
 
         // Terminal: "Automatic (<first installed>)", then each installed one.
-        let automatic = snapshot.terminals.first().map_or("Automatic".to_string(), |first| format!("Automatic ({})", first.name));
+        let automatic =
+            snapshot.terminals.first().map_or("Automatic".to_string(), |first| format!("Automatic ({})", first.name));
         let items: Vec<Choice> = std::iter::once(Choice::new("", automatic))
             .chain(snapshot.terminals.iter().map(|terminal| Choice::new(terminal.id.clone(), terminal.name.clone())))
             .collect();
@@ -367,7 +398,9 @@ impl Settings {
         self.checking = true;
         self.check_failed = false;
         let this = cx.entity().downgrade();
-        let job = self.state.update(cx, |state, cx| state.command(cx, |core| aperto_core::meta::updates::check_updates(core)));
+        let job = self
+            .state
+            .update(cx, |state, cx| state.command(cx, |core| aperto_core::meta::updates::check_updates(core)));
         self.task.update(cx, |task, cx| {
             task.busy = true;
             task.error = None;
@@ -427,7 +460,12 @@ impl Settings {
                         .tooltip("Scan now")
                         .accessibility_label("Scan now")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            widgets::run(&this.task, cx, |core| scan::scan_games_folder(core, true).map(drop), |_, _| {})
+                            widgets::run(
+                                &this.task,
+                                cx,
+                                |core| scan::scan_games_folder(core, true).map(drop),
+                                |_, _| {},
+                            )
                         })),
                 )
                 .child(
@@ -482,36 +520,42 @@ impl Settings {
                     .py(px(6.))
                     .pr_2()
                     .pl_4()
-                    .child(div().size_6().flex_shrink_0().rounded(px(4.)).overflow_hidden().bg(theme.muted).children(thumbnail))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().child(game.name.clone()))
-                            .child(
-                                div()
-                                    .id(("removed-folder", index))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(game.folder.clone())
-                                    .tooltip({
-                                        let folder = game.folder.clone();
-                                        move |window, cx| gpui_kit::component::tooltip::Tooltip::new(folder.clone()).build(window, cx)
-                                    }),
-                            ),
+                            .size_6()
+                            .flex_shrink_0()
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .bg(theme.muted)
+                            .children(thumbnail),
                     )
                     .child(
-                        Button::new(("restore", index))
-                            .outline()
-                            .small()
-                            .label("Restore")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let id = restore_id.clone();
-                                widgets::run(&this.task, cx, move |core| aperto_core::library::restore_game(core, &id), |_, _| {})
-                            })),
+                        div().flex_1().min_w_0().child(div().truncate().child(game.name.clone())).child(
+                            div()
+                                .id(("removed-folder", index))
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(game.folder.clone())
+                                .tooltip({
+                                    let folder = game.folder.clone();
+                                    move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(folder.clone()).build(window, cx)
+                                    }
+                                }),
+                        ),
                     )
+                    .child(Button::new(("restore", index)).outline().small().label("Restore").disabled(busy).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let id = restore_id.clone();
+                            widgets::run(
+                                &this.task,
+                                cx,
+                                move |core| aperto_core::library::restore_game(core, &id),
+                                |_, _| {},
+                            )
+                        }),
+                    ))
                     .child(
                         Button::new(("forget", index))
                             .ghost()
@@ -522,7 +566,12 @@ impl Settings {
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let id = forget_id.clone();
-                                widgets::run(&this.task, cx, move |core| aperto_core::library::forget_game(core, &id), |_, _| {})
+                                widgets::run(
+                                    &this.task,
+                                    cx,
+                                    move |core| aperto_core::library::forget_game(core, &id),
+                                    |_, _| {},
+                                )
                             })),
                     )
             });
@@ -607,7 +656,7 @@ impl Settings {
                             widgets::run(&this.task, cx, move |core| settings::set_link_sites(core, &sites), |_, _| {});
                         })),
                 )
-                .child(widgets::site_logo(site, px(14.)))
+                .child(common::site_logo(site.as_str(), true))
                 .child(site.label())
         });
         let adult = library.adult();
@@ -625,12 +674,18 @@ impl Settings {
                 field(
                     "Adult sexual content",
                     div().mt(px(6.)).child(
-                        Switch::new("adult-content").checked(adult).accessibility_label("Adult sexual content").on_click(
-                            cx.listener(|this, on: &bool, _, cx| {
+                        Switch::new("adult-content")
+                            .checked(adult)
+                            .accessibility_label("Adult sexual content")
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 let on = *on;
-                                widgets::run(&this.task, cx, move |core| settings::set_adult_content(core, on), |_, _| {});
-                            }),
-                        ),
+                                widgets::run(
+                                    &this.task,
+                                    cx,
+                                    move |core| settings::set_adult_content(core, on),
+                                    |_, _| {},
+                                );
+                            })),
                     ),
                     Some(hint("Shows F95zone and DLsite links, and checks F95zone for game updates.")),
                     cx,
@@ -647,7 +702,8 @@ impl Settings {
         let shown = model::shown_stores(&snapshot.library);
         // A DLsite account stays reachable while it is signed in, even with DLsite hidden
         // (Electron hid its sign-out, SUSPECT).
-        let dlsite_signed_in = !matches!(snapshot.account(StoreSite::Dlsite), AccountState::SignedOut | AccountState::Checking);
+        let dlsite_signed_in =
+            !matches!(snapshot.account(StoreSite::Dlsite), AccountState::SignedOut | AccountState::Checking);
         let rows: Vec<_> = self
             .accounts
             .iter()
@@ -672,7 +728,11 @@ impl Settings {
             let text = "Windows games run through CrossOver in /Applications or a Sikarugir wrapper in ~/Applications/Sikarugir. Install Sikarugir Creator with brew install --cask Sikarugir-App/sikarugir/sikarugir and make a wrapper with it; sikarugir.com is not the project's site.";
             let code = "brew install --cask Sikarugir-App/sikarugir/sikarugir";
             let start = text.find(code).unwrap_or_default();
-            let style = HighlightStyle { background_color: Some(cx.theme().muted), color: Some(cx.theme().foreground), ..Default::default() };
+            let style = HighlightStyle {
+                background_color: Some(cx.theme().muted),
+                color: Some(cx.theme().foreground),
+                ..Default::default()
+            };
             StyledText::new(text).with_highlights([(start..start + code.len(), style)]).into_any_element()
         } else {
             hint(
@@ -681,28 +741,35 @@ impl Settings {
         };
         let hidden = snapshot.library.hidden_agents.clone().unwrap_or_default();
         let agents = (!snapshot.agents.is_empty()).then(|| {
-            div().min_h(px(32.)).flex().flex_wrap().items_center().gap_4().children(snapshot.agents.iter().enumerate().map(|(index, agent)| {
-                let (id, hidden) = (agent.id.clone(), hidden.clone());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Checkbox::new(("agent", index))
-                            .checked(!hidden.contains(&agent.id))
-                            .accessibility_label(agent.name.clone())
-                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                let agents: Vec<String> = if *on {
-                                    hidden.iter().filter(|item| **item != id).cloned().collect()
-                                } else {
-                                    hidden.iter().cloned().chain([id.clone()]).collect()
-                                };
-                                widgets::run(&this.task, cx, move |core| settings::set_hidden_agents(core, &agents), |_, _| {});
-                            })),
-                    )
-                    .child(widgets::agent_logo(&agent.id))
-                    .child(agent.name.clone())
-            }))
+            div().min_h(px(32.)).flex().flex_wrap().items_center().gap_4().children(
+                snapshot.agents.iter().enumerate().map(|(index, agent)| {
+                    let (id, hidden) = (agent.id.clone(), hidden.clone());
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Checkbox::new(("agent", index))
+                                .checked(!hidden.contains(&agent.id))
+                                .accessibility_label(agent.name.clone())
+                                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                    let agents: Vec<String> = if *on {
+                                        hidden.iter().filter(|item| **item != id).cloned().collect()
+                                    } else {
+                                        hidden.iter().cloned().chain([id.clone()]).collect()
+                                    };
+                                    widgets::run(
+                                        &this.task,
+                                        cx,
+                                        move |core| settings::set_hidden_agents(core, &agents),
+                                        |_, _| {},
+                                    );
+                                })),
+                        )
+                        .child(common::agent_logo(&agent.id, 16.))
+                        .child(agent.name.clone())
+                }),
+            )
         });
         let agents_hint = if snapshot.agents.is_empty() {
             "None found. Install Claude Code, Codex, OpenCode, or another supported agent to open it in a game's folder."
@@ -722,7 +789,9 @@ impl Settings {
                 field(
                     "Terminal",
                     Select::new(&self.terminal).id("terminal").w_full(),
-                    Some(hint("Opens a game's folder from its page. Automatic prefers Ghostty, iTerm, or Warp over Terminal.")),
+                    Some(hint(
+                        "Opens a game's folder from its page. Automatic prefers Ghostty, iTerm, or Warp over Terminal.",
+                    )),
                     cx,
                 ),
             ],
@@ -796,8 +865,12 @@ impl Drop for Settings {
     /// Closing Settings may skip the blur that saves a hook (Electron SUSPECT): save it here.
     fn drop(&mut self) {
         let Some(core) = self.core.clone() else { return };
-        let unsaved: Vec<(HookEvent, String)> =
-            self.hooks.iter().filter(|hook| hook.text != hook.saved).map(|hook| (hook.event, hook.text.clone())).collect();
+        let unsaved: Vec<(HookEvent, String)> = self
+            .hooks
+            .iter()
+            .filter(|hook| hook.text != hook.saved)
+            .map(|hook| (hook.event, hook.text.clone()))
+            .collect();
         if !unsaved.is_empty() {
             std::thread::spawn(move || {
                 for (event, script) in unsaved {
@@ -815,9 +888,16 @@ impl Render for Settings {
         let nav = Page::ALL
             .into_iter()
             .map(|page| {
-                widgets::nav_item(("settings-page", page as usize), widgets::nav_icon(page.icon(), cx), page.title(), None, page == self.page, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
-                    .into_any_element()
+                widgets::nav_item(
+                    ("settings-page", page as usize),
+                    widgets::nav_icon(page.icon(), cx),
+                    page.title(),
+                    None,
+                    page == self.page,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
+                .into_any_element()
             })
             .collect();
         let body = match self.page {

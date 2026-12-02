@@ -87,18 +87,16 @@ fn check(core: &Aperto) -> Result<()> {
         .filter(|id| seen.insert(id.clone()))
         .collect();
     let mut versions = HashMap::new();
-    // F95zone answered at least once (or there was nothing to ask), so the check counts.
-    let mut answered = threads.is_empty();
+    // Any failed batch leaves `updatesCheckedAt` alone so the next focus tries again, and the
+    // manual "Check now" sees the error.
+    let mut failure = None;
     for (index, batch) in threads.chunks(BATCH).enumerate() {
         *core.updates.progress.lock().unwrap() = Some((index * BATCH, threads.len()));
         core.changed();
-        let found = f95::versions(batch);
-        answered |= !found.is_empty();
-        versions.extend(found);
-    }
-    if !answered {
-        log::warn!("F95zone answered no update check; trying again later.");
-        return Ok(());
+        match f95::versions(batch) {
+            Ok(found) => versions.extend(found),
+            Err(error) => failure = Some(error),
+        }
     }
     let now = model::now_iso();
     core.store.update(|library| {
@@ -112,7 +110,9 @@ fn check(core: &Aperto) -> Result<()> {
                 checked_at: now.clone(),
             });
         }
-        library.updates_checked_at = Some(now.clone());
+        if failure.is_none() {
+            library.updates_checked_at = Some(now.clone());
+        }
         Ok(())
     })?;
     let found: Vec<_> = core.store.read(|library| {
@@ -135,7 +135,7 @@ fn check(core: &Aperto) -> Result<()> {
             many.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "),
         ),
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 /// Checks when adult content is on and the last check is missing or older than 12 h. Runs on

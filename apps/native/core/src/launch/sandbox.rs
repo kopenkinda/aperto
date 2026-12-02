@@ -17,9 +17,30 @@ pub struct SandboxPaths {
 /// Files Finder would run or install when opened. A game asking macOS to open one would run it
 /// outside the sandbox, so it may not create them at all.
 const LAUNCHABLE: [&str; 24] = [
-    "app", "command", "tool", "terminal", "workflow", "action", "scpt", "scptd", "applescript", "osax", "pkg",
-    "mpkg", "dmg", "fileloc", "inetloc", "webloc", "prefPane", "kext", "plugin", "bundle", "framework", "dylib",
-    "so", "jar",
+    "app",
+    "command",
+    "tool",
+    "terminal",
+    "workflow",
+    "action",
+    "scpt",
+    "scptd",
+    "applescript",
+    "osax",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "fileloc",
+    "inetloc",
+    "webloc",
+    "prefPane",
+    "kext",
+    "plugin",
+    "bundle",
+    "framework",
+    "dylib",
+    "so",
+    "jar",
 ];
 
 /// The profile text for these (already resolved) folders.
@@ -113,11 +134,15 @@ pub fn command(paths: &SandboxPaths, program: &Path, args: &[String]) -> (PathBu
         read: resolved(&[paths.read.clone(), vec![home.join("Library/Fonts")]].concat()),
         // The per-user temporary and cache folders sit side by side under one parent.
         write: resolved(
-            &[paths.write.clone(), vec![temp.parent().unwrap_or(&temp).to_path_buf(), "/private/tmp".into(), "/dev".into()]]
-                .concat(),
+            &[
+                paths.write.clone(),
+                vec![temp.parent().unwrap_or(&temp).to_path_buf(), "/private/tmp".into(), "/dev".into()],
+            ]
+            .concat(),
         ),
     };
-    let mut command = vec!["-p".to_string(), profile(&resolved), "-D".into(), format!("HOME={}", resolve(&home).display())];
+    let mut command =
+        vec!["-p".to_string(), profile(&resolved), "-D".into(), format!("HOME={}", resolve(&home).display())];
     for (prefix, list) in [("RUN", &resolved.run), ("READ", &resolved.read), ("WRITE", &resolved.write)] {
         for (index, path) in list.iter().enumerate() {
             command.push("-D".into());

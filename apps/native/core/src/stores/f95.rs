@@ -8,8 +8,8 @@ use crate::model::normalize_tags;
 use crate::net;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 const UNREACHABLE: &str = "F95zone could not be reached. Try again.";
 
@@ -46,19 +46,27 @@ pub fn versions(ids: &[String]) -> Result<HashMap<String, String>> {
 pub fn parse_versions(json: &str) -> Result<HashMap<String, String>> {
     let body: Value = serde_json::from_str(json).map_err(|_| anyhow!(UNREACHABLE))?;
     match (body["status"].as_str(), &body["msg"]) {
-        (Some("ok"), Value::Object(versions)) => Ok(versions
-            .iter()
-            .filter_map(|(id, version)| Some((id.clone(), version.as_str()?.to_string())))
-            .collect()),
+        (Some("ok"), Value::Object(versions)) => {
+            Ok(versions.iter().filter_map(|(id, version)| Some((id.clone(), version.as_str()?.to_string()))).collect())
+        }
         (Some("error"), message) if message == "Thread not found" => Ok(HashMap::new()),
         _ => bail!(UNREACHABLE),
     }
 }
 
-/// A thread's title and tags. Callers space these requests about a second apart.
+/// A thread's title and tags. Requests are spaced a second apart, so Find tags and Re-add tags
+/// over many F95 games do not hammer the site.
 pub fn thread(id: &str) -> Result<Thread> {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     if !is_thread_id(id) {
         bail!("Invalid game reference.");
+    }
+    {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(wait) = last.and_then(|at| Duration::from_secs(1).checked_sub(at.elapsed())) {
+            std::thread::sleep(wait);
+        }
+        *last = Some(Instant::now());
     }
     let mut response = net::agent(Duration::from_secs(20))
         .get(format!("https://f95zone.to/threads/{id}/"))
@@ -117,7 +125,9 @@ mod tests {
         assert_eq!(versions["2"], "v1.2.4");
         assert!(parse_versions(r#"{"status":"error","msg":"Thread not found"}"#).unwrap().is_empty());
         assert!(parse_versions(r#"{"status":"error","msg":"Invalid threads data or >100"}"#).is_err());
-        assert!(parse_versions(r#"{"status":"error","msg":"You have to be logged in to see Latest Updates."}"#).is_err());
+        assert!(
+            parse_versions(r#"{"status":"error","msg":"You have to be logged in to see Latest Updates."}"#).is_err()
+        );
         assert!(parse_versions("<!DOCTYPE html><title>Just a moment...</title>").is_err());
     }
 

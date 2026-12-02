@@ -142,7 +142,8 @@ mod tests {
                 ("APERTO_STATUS", "Z:\\Aperto\\status"),
             ]
         );
-        let error = wrapper_env(Path::new("/G"), Path::new("/G/Game.exe"), &["say \"hi\"".into()], Path::new("/s")).unwrap_err();
+        let error = wrapper_env(Path::new("/G"), Path::new("/G/Game.exe"), &["say \"hi\"".into()], Path::new("/s"))
+            .unwrap_err();
         assert_eq!(error.to_string(), "Sikarugir cannot pass an argument with a double quote in it.");
     }
 }

@@ -23,7 +23,11 @@ pub const KNOWN: [(&str, &str, &str); 4] = [
 
 /// Installed terminals, the automatic choice first.
 pub fn installed() -> Vec<Terminal> {
-    let folders = [PathBuf::from("/Applications"), crate::store::home().join("Applications"), PathBuf::from("/System/Applications")];
+    let folders = [
+        PathBuf::from("/Applications"),
+        crate::store::home().join("Applications"),
+        PathBuf::from("/System/Applications"),
+    ];
     KNOWN
         .iter()
         .filter(|(_, _, bundle)| folders.iter().any(|folder| folder.join(bundle).exists()))

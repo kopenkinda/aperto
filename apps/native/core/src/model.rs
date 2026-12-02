@@ -133,11 +133,7 @@ pub struct Game {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plays: Option<i64>,
     /// Seconds played; absent in older libraries (sum the history instead).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "seconds::serialize"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "seconds::serialize")]
     pub playtime: Option<f64>,
     /// Removed from the list but remembered; Settings can restore it.
     pub removed: bool,
@@ -769,8 +765,7 @@ impl TagColor {
 }
 
 impl HookEvent {
-    pub const ALL: [HookEvent; 4] =
-        [HookEvent::AppStart, HookEvent::AppQuit, HookEvent::GameStart, HookEvent::GameEnd];
+    pub const ALL: [HookEvent; 4] = [HookEvent::AppStart, HookEvent::AppQuit, HookEvent::GameStart, HookEvent::GameEnd];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -800,8 +795,7 @@ pub const MANAGED_PLUGINS: [&str; 2] = ["Aperto_PixelFix", "Cheat_Menu"];
 // ---------------------------------------------------------------------------------------------
 
 static COLLATOR: LazyLock<icu_collator::CollatorBorrowed<'static>> = LazyLock::new(|| {
-    icu_collator::Collator::try_new(Default::default(), Default::default())
-        .expect("compiled collation data")
+    icu_collator::Collator::try_new(Default::default(), Default::default()).expect("compiled collation data")
 });
 
 /// JavaScript's `a.localeCompare(b)` (ICU root collation): the order of names, tags and folders.
@@ -988,8 +982,7 @@ static DATE_WORD: LazyLock<FancyRegex> =
     LazyLock::new(|| fancy(r"(?i)(?<![\p{L}\p{N}])v?[0-9]{4}-[0-9]{2}-[0-9]{2}(?![\p{L}\p{N}])"));
 static VERSION_WORD: LazyLock<FancyRegex> =
     LazyLock::new(|| fancy(r"(?i)(?<![\p{L}\p{N}])(?:v|ver|version|build)\s?\.?[0-9][A-Za-z0-9_.]*"));
-static DLC_WORD: LazyLock<FancyRegex> =
-    LazyLock::new(|| fancy(r"(?i)(?<![\p{L}\p{N}])dlc\s?[0-9]*(?![\p{L}\p{N}])"));
+static DLC_WORD: LazyLock<FancyRegex> = LazyLock::new(|| fancy(r"(?i)(?<![\p{L}\p{N}])dlc\s?[0-9]*(?![\p{L}\p{N}])"));
 static DOTTED_NUMBER: LazyLock<FancyRegex> =
     LazyLock::new(|| fancy(r"(?i)(?<![\p{L}\p{N}])[0-9]+(?:\.[0-9]+)+[a-z]?(?![\p{L}\p{N}])"));
 static RELEASE_WORDS: LazyLock<FancyRegex> = LazyLock::new(|| {
@@ -1121,8 +1114,7 @@ fn part_text(part: &VersionPart) -> String {
 pub fn update_available(game: &Game) -> bool {
     game.update.as_ref().is_some_and(|update| {
         update.installed.as_deref().is_some_and(|installed| {
-            !installed.is_empty()
-                && compare_game_versions(&update.latest, installed) == Some(Ordering::Greater)
+            !installed.is_empty() && compare_game_versions(&update.latest, installed) == Some(Ordering::Greater)
         })
     })
 }
@@ -1186,9 +1178,8 @@ pub fn launch_seconds(launch: &Launch) -> f64 {
 
 /// Seconds played: stored total, else the sum of finished launches.
 pub fn playtime(game: &Game, launches: &[Launch]) -> f64 {
-    game.playtime.unwrap_or_else(|| {
-        launches.iter().filter(|launch| launch.game_id == game.id).map(launch_seconds).sum()
-    })
+    game.playtime
+        .unwrap_or_else(|| launches.iter().filter(|launch| launch.game_id == game.id).map(launch_seconds).sum())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1251,9 +1242,7 @@ pub fn sort_games<'a>(games: impl IntoIterator<Item = &'a Game>, sort: Sort, lau
             .cmp(&a.is_favorite())
             .then_with(|| left.is_none().cmp(&right.is_none()))
             .then_with(|| match (left, right) {
-                (Some(left), Some(right)) => {
-                    ((right - left) * direction).partial_cmp(&0.0).unwrap_or(Ordering::Equal)
-                }
+                (Some(left), Some(right)) => ((right - left) * direction).partial_cmp(&0.0).unwrap_or(Ordering::Equal),
                 _ => Ordering::Equal,
             })
             .then(if sort.order == SortOrder::Name && sort.reversed { name.reverse() } else { name })
@@ -1359,11 +1348,9 @@ pub fn matches_game(
         Status::Missing => missing.contains(&game.id),
         Status::Update => update_available(game),
         Status::Unplayed => game.last_played.is_none(),
-        Status::Recent => game
-            .last_played
-            .as_deref()
-            .and_then(parse_iso)
-            .is_some_and(|played| now - played < 14 * 86_400_000),
+        Status::Recent => {
+            game.last_played.as_deref().and_then(parse_iso).is_some_and(|played| now - played < 14 * 86_400_000)
+        }
     })
 }
 
@@ -1421,8 +1408,7 @@ pub fn parse_flags(input: &str) -> Result<Vec<String>> {
             bail!("Use one switch per line, such as --disable-gpu or --use-angle=metal.");
         }
         let key = flag.split('=').next().unwrap_or_default();
-        if ["--user-data-dir", "--nwapp", "--url", "--remote-debugging-port", "--remote-debugging-pipe"]
-            .contains(&key)
+        if ["--user-data-dir", "--nwapp", "--url", "--remote-debugging-port", "--remote-debugging-pipe"].contains(&key)
         {
             bail!("{key} is controlled by Aperto.");
         }
@@ -1696,7 +1682,8 @@ mod tests {
 
     #[test]
     fn moves_the_old_source_and_the_update_checks_thread_into_links() {
-        let update = serde_json::json!({ "installed": "1.0", "latest": "1.1", "checkedAt": "2026-01-01T00:00:00.000Z" });
+        let update =
+            serde_json::json!({ "installed": "1.0", "latest": "1.1", "checkedAt": "2026-01-01T00:00:00.000Z" });
         let mut with_thread = update.clone();
         with_thread["thread"] = "9".into();
         with_thread["title"] = "Game".into();
@@ -1993,7 +1980,8 @@ mod tests {
         assert_eq!(runs_in(Some(&own), &library).unwrap().label(), "CrossOver · Steam");
         assert_eq!(runs_in(Some(&game("B", &[])), &library).unwrap().label(), "Sikarugir · Games");
         assert_eq!(runs_in(None, &Library::new()), None);
-        let agents = [Agent { id: "claude".into(), name: "Claude Code".into() }, Agent { id: "pi".into(), name: "Pi".into() }];
+        let agents =
+            [Agent { id: "claude".into(), name: "Claude Code".into() }, Agent { id: "pi".into(), name: "Pi".into() }];
         library.hidden_agents = Some(vec!["pi".into()]);
         assert_eq!(shown_agents(&agents, &library), [agents[0].clone()]);
     }

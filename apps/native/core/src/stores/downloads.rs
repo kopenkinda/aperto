@@ -5,13 +5,12 @@ use super::{OwnedGame, dlsite, epic, gog, itch, steam};
 use crate::Aperto;
 use crate::error::{Cancelled, Result, anyhow, bail};
 use crate::meta::artwork::{self, ArtworkSource};
-use crate::model::{Slot, StoreSite, allowed_tags, format_size};
+use crate::model::{Slot, StoreSite, allowed_tags};
 use crate::task::{Cancel, OnProgress, Progress};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 /// A download in the toolbar ring and Add games list.
@@ -55,7 +54,13 @@ impl Downloads {
 /// Downloads (or for Steam, installs through Steam) an owned game, adds it to the library, links
 /// and tags it, and notifies. Cancelled: returns `Err(Cancelled)` and shows nothing.
 pub fn download_owned(core: &Aperto, store: StoreSite, id: &str) -> Result<()> {
-    let cached = core.stores.owned.lock().unwrap().get(&store).and_then(|games| games.iter().find(|game| game.id == id).cloned());
+    let cached = core
+        .stores
+        .owned
+        .lock()
+        .unwrap()
+        .get(&store)
+        .and_then(|games| games.iter().find(|game| game.id == id).cloned());
     let game = match cached {
         Some(game) => game,
         None => super::owned_games(core, store)?
@@ -101,7 +106,11 @@ pub fn download_owned(core: &Aperto, store: StoreSite, id: &str) -> Result<()> {
         _ => steam::install(core, &game, &cancel, &report),
     };
     let _ = fs::remove_dir_all(&staging);
-    core.downloads.list.lock().unwrap().retain(|(download, _)| !(download.site == store && download.game_id == game.game_id));
+    core.downloads
+        .list
+        .lock()
+        .unwrap()
+        .retain(|(download, _)| !(download.site == store && download.game_id == game.game_id));
     core.changed();
     match result {
         // Stopped by the user, which needs no message.
@@ -116,7 +125,14 @@ pub fn download_owned(core: &Aperto, store: StoreSite, id: &str) -> Result<()> {
 
 /// Downloads, unpacks or installs into `staging`, then moves the game into the games folder,
 /// finds it with a scan, and links it to its store page.
-fn fetch(core: &Aperto, game: &OwnedGame, games_folder: &Path, staging: &Path, cancel: &Cancel, report: OnProgress) -> Result<()> {
+fn fetch(
+    core: &Aperto,
+    game: &OwnedGame,
+    games_folder: &Path,
+    staging: &Path,
+    cancel: &Cancel,
+    report: OnProgress,
+) -> Result<()> {
     fs::create_dir_all(staging)?;
     let unpacked = staging.join("game");
     let built = match game.site {
@@ -131,7 +147,7 @@ fn fetch(core: &Aperto, game: &OwnedGame, games_folder: &Path, staging: &Path, c
             let files = dlsite::download(core, game, staging, cancel, report)?;
             cancel.check()?;
             report(Progress::step("Unpacking…"));
-            unpack_parts(&files, &unpacked)?;
+            dlsite::unpack_parts(&files, &unpacked)?;
             unpacked
         }
         StoreSite::Epic => {
@@ -144,7 +160,8 @@ fn fetch(core: &Aperto, game: &OwnedGame, games_folder: &Path, staging: &Path, c
     };
     cancel.check()?;
     // Epic games keep Legendary's folder name, so Legendary can find them to update.
-    let legendary_name = (game.site == StoreSite::Epic).then(|| built.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let legendary_name =
+        (game.site == StoreSite::Epic).then(|| built.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let name = legendary_name.clone().unwrap_or_else(|| folder_name(&game.title));
     let destination = free_name(games_folder, &name);
     move_folder(&built, &destination)?;
@@ -200,28 +217,13 @@ fn link(core: &Aperto, game: &OwnedGame, found: &[String]) {
     }
 }
 
-/// Byte progress for [`crate::net::download_to`] (spec stores.md §5.6): reports after each
-/// further MiB, as "<received> of <total>" or "<received>".
-pub fn byte_progress(on_progress: OnProgress<'_>) -> impl Fn(u64, Option<u64>) + '_ {
-    let reported = AtomicU64::new(0);
-    move |received, total| {
-        if received.saturating_sub(reported.load(Ordering::Relaxed)) < 1024 * 1024 {
-            return;
-        }
-        reported.store(received, Ordering::Relaxed);
-        let detail = match total {
-            Some(total) => format!("{} of {}", format_size(received), format_size(total)),
-            None => format_size(received),
-        };
-        on_progress(Progress { detail, fraction: total.map(|total| (received as f64 / total as f64).min(1.0)) });
-    }
-}
-
 /// Removes staging folders a quit or crash left in `<data>/downloads` (startup, before any
 /// download can start).
 pub fn clean_staging(core: &Aperto) {
     match fs::remove_dir_all(core.data_dir.join("downloads")) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => log::warn!("Could not clean up downloads: {error}"),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            log::warn!("Could not clean up downloads: {error}")
+        }
         _ => {}
     }
 }
@@ -252,7 +254,9 @@ pub fn free_name(dir: &Path, name: &str) -> PathBuf {
 /// cannot reach.
 fn move_folder(from: &Path, to: &Path) -> Result<()> {
     match fs::rename(from, to) {
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => run("/usr/bin/ditto", &[from.as_os_str(), to.as_os_str()]),
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            run("/usr/bin/ditto", &[from.as_os_str(), to.as_os_str()])
+        }
         result => Ok(result?),
     }
 }
@@ -271,7 +275,8 @@ pub fn unpack(file: &Path, dest: &Path) -> Result<()> {
     }
     if name.ends_with(".dmg") {
         let mount = tempfile::Builder::new().prefix("mount-").tempdir_in(file.parent().unwrap_or(dest))?;
-        let mut attach: Vec<&OsStr> = ["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"].map(OsStr::new).into();
+        let mut attach: Vec<&OsStr> =
+            ["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"].map(OsStr::new).into();
         attach.extend([mount.path().as_os_str(), file.as_os_str()]);
         run("/usr/bin/hdiutil", &attach)?;
         let copied = (|| {
@@ -292,25 +297,6 @@ pub fn unpack(file: &Path, dest: &Path) -> Result<()> {
         return run("/usr/bin/tar", &["-xf".as_ref(), file.as_os_str(), "-C".as_ref(), dest.as_os_str()]);
     }
     fs::rename(file, dest.join(file_name))?;
-    Ok(())
-}
-
-/// DLsite's parts: 7-Zip joins split RAR, SFX and split ZIP sets that tar cannot; without it the
-/// parts are left for the user to join.
-fn unpack_parts(files: &[PathBuf], dest: &Path) -> Result<()> {
-    const SEVEN_ZIP: [&str; 4] = ["/opt/homebrew/bin/7zz", "/opt/homebrew/bin/7z", "/usr/local/bin/7zz", "/usr/local/bin/7z"];
-    let [first, ..] = files else { bail!("DLsite sent an empty download. Try again.") };
-    if files.len() == 1 {
-        return unpack(first, dest);
-    }
-    fs::create_dir_all(dest)?;
-    if let Some(tool) = SEVEN_ZIP.into_iter().find(|tool| Path::new(tool).exists()) {
-        let output = format!("-o{}", dest.display());
-        return run(tool, &["x".as_ref(), "-y".as_ref(), output.as_ref(), first.as_os_str()]);
-    }
-    for file in files {
-        fs::rename(file, dest.join(file.file_name().unwrap_or_default()))?;
-    }
     Ok(())
 }
 
@@ -408,4 +394,3 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path().join("downloads")).unwrap().count(), 0);
     }
 }
-

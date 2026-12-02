@@ -13,10 +13,10 @@ use crate::theme;
 use aperto_core::model::{self, Library};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{prelude::*, *};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -43,7 +43,12 @@ pub struct TagEditor {
 impl EventEmitter<TagsChanged> for TagEditor {}
 
 impl TagEditor {
-    pub fn new(tags: Vec<String>, placeholder: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        tags: Vec<String>,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = AppState::global(cx);
         let query = cx.new(|cx| InputState::new(window, cx));
         let _subscriptions = vec![
@@ -184,7 +189,8 @@ impl TagEditor {
                     .when(self.active == Some(index), |row| row.bg(theme.accent).text_color(theme.accent_foreground))
                     .map(|row| {
                         if new {
-                            row.child(common::icon(Lucide::Plus, 14.).text_color(theme.muted_foreground)).child(format!("Add “{tag}”"))
+                            row.child(common::icon(Lucide::Plus, 14.).text_color(theme.muted_foreground))
+                                .child(format!("Add “{tag}”"))
                         } else {
                             row.child(common::tag_dot(library.tag_color(tag), cx))
                                 .child(div().flex_1().min_w_0().truncate().child(tag.clone()))
@@ -201,11 +207,16 @@ impl TagEditor {
                     .into_any_element()
             })
             .collect();
-        div()
-            .id("tag-options")
-            .when(!rows.is_empty(), |this| {
-                this.mx(px(-4.)).px_1().pt_1().max_h(px(288.)).overflow_y_scroll().border_t_1().border_color(theme.border.opacity(0.6)).children(rows)
-            })
+        div().id("tag-options").when(!rows.is_empty(), |this| {
+            this.mx(px(-4.))
+                .px_1()
+                .pt_1()
+                .max_h(px(288.))
+                .overflow_y_scroll()
+                .border_t_1()
+                .border_color(theme.border.opacity(0.6))
+                .children(rows)
+        })
     }
 
     /// How many trailing chips do not fit on the field's line.
@@ -214,16 +225,22 @@ impl TagEditor {
         if width <= px(0.) || self.tags.is_empty() {
             return 0;
         }
-        let chips: Vec<Pixels> = self.tags.iter().map(|tag| common::text_width(tag, px(12.), FontWeight::NORMAL, window, cx) + px(16.)).collect();
+        let chips: Vec<Pixels> = self
+            .tags
+            .iter()
+            .map(|tag| common::text_width(tag, px(12.), FontWeight::NORMAL, window, cx) + px(16.))
+            .collect();
         // Field padding (4 + 8), the chevron and the gaps around it.
         let room = width - px(36.);
         let fits = |room: Pixels| {
             let mut used = px(0.);
-            chips.iter().take_while(|chip| {
-                used += **chip + px(4.);
-                used - px(4.) <= room
-            })
-            .count()
+            chips
+                .iter()
+                .take_while(|chip| {
+                    used += **chip + px(4.);
+                    used - px(4.) <= room
+                })
+                .count()
         };
         if fits(room) == chips.len() {
             return 0;
@@ -260,8 +277,20 @@ impl Render for TagEditor {
         let chips: Vec<AnyElement> = self.tags[..shown]
             .iter()
             .map(|tag| {
-                let (bg, fg) = library.tag_color(tag).map_or((theme.secondary, theme.secondary_foreground), theme::tag_chip);
-                div().h_6().flex_shrink_0().flex().items_center().rounded(px(8.)).px_2().text_xs().bg(bg).text_color(fg).child(tag.clone()).into_any_element()
+                let (bg, fg) =
+                    library.tag_color(tag).map_or((theme.secondary, theme.secondary_foreground), theme::tag_chip);
+                div()
+                    .h_6()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .px_2()
+                    .text_xs()
+                    .bg(bg)
+                    .text_color(fg)
+                    .child(tag.clone())
+                    .into_any_element()
             })
             .collect();
         let placeholder = self.placeholder.clone();
@@ -293,10 +322,21 @@ impl Render for TagEditor {
                             .flex()
                             .gap_1()
                             .overflow_hidden()
-                            .when(empty, |row| row.child(div().px(px(6.)).text_sm().text_color(muted).child(placeholder.clone())))
+                            .when(empty, |row| {
+                                row.child(div().px(px(6.)).text_sm().text_color(muted).child(placeholder.clone()))
+                            })
                             .children(chips),
                     )
-                    .when(hidden > 0, |row| row.child(div().flex_shrink_0().text_xs().text_color(muted).font_features(common::tabular()).child(format!("+{hidden}"))))
+                    .when(hidden > 0, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(muted)
+                                .font_features(common::tabular())
+                                .child(format!("+{hidden}")),
+                        )
+                    })
                     .child(common::icon(Lucide::ChevronDown, 16.).text_color(muted)),
             );
         let query = self.query.clone();
@@ -339,7 +379,14 @@ impl Render for TagEditor {
                         enter.update(cx, |this, cx| this.enter(window, cx)).ok();
                         cx.stop_propagation();
                     })
-                    .child(Input::new(&query).id("tag-query").aria_label("Search or add tags").appearance(false).h_8().px_2())
+                    .child(
+                        Input::new(&query)
+                            .id("tag-query")
+                            .aria_label("Search or add tags")
+                            .appearance(false)
+                            .h_8()
+                            .px_2(),
+                    )
                     .child(list)
                     .into_any_element()
             })

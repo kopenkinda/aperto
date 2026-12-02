@@ -32,7 +32,8 @@ fn info(app: &Path) -> Option<plist::Dictionary> {
 pub fn inspect_mac(app: &Path) -> Option<Candidate> {
     // Bundles that ship beside a game but are not the game.
     static HELPERS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:^|[ _-])(?:uninstall(?:er)?|install(?:er)?|setup|updater|crash[A-Za-z0-9_]*)(?:$|[ _-])").unwrap()
+        Regex::new(r"(?i)(?:^|[ _-])(?:uninstall(?:er)?|install(?:er)?|setup|updater|crash[A-Za-z0-9_]*)(?:$|[ _-])")
+            .unwrap()
     });
     if !ends_with_app(&app.to_string_lossy()) || HELPERS.is_match(&bundle_name(app)) {
         return None;
@@ -76,7 +77,12 @@ fn bundles(folder: &Path, skip: impl Fn(&str) -> bool) -> Vec<PathBuf> {
         if ends_with_app(&name) {
             apps.push(location);
         } else if fs::symlink_metadata(&location).is_ok_and(|meta| meta.is_dir()) && !skip(&name) {
-            apps.extend(super::names_in(&location).into_iter().filter(|inner| ends_with_app(inner)).map(|inner| location.join(inner)));
+            apps.extend(
+                super::names_in(&location)
+                    .into_iter()
+                    .filter(|inner| ends_with_app(inner))
+                    .map(|inner| location.join(inner)),
+            );
         }
     }
     apps
@@ -85,7 +91,8 @@ fn bundles(folder: &Path, skip: impl Fn(&str) -> bool) -> Vec<PathBuf> {
 /// Whether an app's Info.plist files it under games. Scans run often, so an Info.plist is read
 /// again only when it changes.
 fn is_game(app: &Path) -> bool {
-    static CATEGORY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^public\.app-category\.(?:[a-z-]+-)?games$").unwrap());
+    static CATEGORY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^public\.app-category\.(?:[a-z-]+-)?games$").unwrap());
     static KNOWN: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, bool)>>> = LazyLock::new(Default::default);
     let Ok(modified) = fs::metadata(app.join("Contents/Info.plist")).and_then(|meta| meta.modified()) else {
         return false;
@@ -183,8 +190,10 @@ mod tests {
         manifest(&steam, "30", "Later", 1026);
         app(&steam.join("steamapps/common/Later/Later.app"), "Later", "");
 
-        let games: Vec<_> =
-            steam_games_in(&steam).into_iter().map(|game| (game.name, game.executable.unwrap(), game.steam_app_id.unwrap())).collect();
+        let games: Vec<_> = steam_games_in(&steam)
+            .into_iter()
+            .map(|game| (game.name, game.executable.unwrap(), game.steam_app_id.unwrap()))
+            .collect();
         assert_eq!(
             games,
             [
@@ -198,7 +207,8 @@ mod tests {
     fn reads_plists_with_dates_and_skips_helper_apps() {
         let dir = tempfile::tempdir().unwrap();
         let shelf = dir.path().join("Pull-1.0.0-mac");
-        let dated = "<key>CFBundleName</key><string>Pull House</string><key>Built</key><date>2026-01-31T10:00:00Z</date>";
+        let dated =
+            "<key>CFBundleName</key><string>Pull House</string><key>Built</key><date>2026-01-31T10:00:00Z</date>";
         app(&shelf.join("Pull.app"), "run", dated);
         app(&shelf.join("Uninstall.app"), "run", "");
         assert_eq!(inspect_mac(&shelf.join("Pull.app")).unwrap().name, "Pull House");

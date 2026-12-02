@@ -28,7 +28,13 @@ pub(crate) fn login_shell() -> String {
 /// Runs a hook in the user's login shell, so their PATH and profile apply. `wait`: returns when it
 /// exits or after `timeout` (left running); otherwise it runs on in the background, even after
 /// Aperto quits. Returns the problem line (`The “A game starts” hook exited with code 3.`).
-pub fn run_hook(event: HookEvent, script: &str, vars: &[(String, String)], wait: bool, timeout: Duration) -> Option<String> {
+pub fn run_hook(
+    event: HookEvent,
+    script: &str,
+    vars: &[(String, String)],
+    wait: bool,
+    timeout: Duration,
+) -> Option<String> {
     if script.trim().is_empty() {
         return None;
     }
@@ -72,7 +78,9 @@ pub fn run_hook(event: HookEvent, script: &str, vars: &[(String, String)], wait:
         Ok(Ok(status)) => match (status.code(), status.signal()) {
             (Some(0), _) => None,
             (_, Some(signal)) => Some(format!("{name} ended with {}.", signal_name(signal))),
-            (code, None) => Some(format!("{name} exited with code {}.", code.map_or("null".into(), |code| code.to_string()))),
+            (code, None) => {
+                Some(format!("{name} exited with code {}.", code.map_or("null".into(), |code| code.to_string())))
+            }
         },
     }
 }
@@ -108,7 +116,8 @@ pub fn run_game_hook(core: &Aperto, event: HookEvent, game: &Game) -> Option<Str
 pub(crate) fn game_hook(store: &Store, event: HookEvent, game: &Game) -> Option<String> {
     let script = store.read(|library| library.hook(event).map(String::from));
     let wait = event == HookEvent::GameStart;
-    let problem = run_hook(event, script.as_deref().unwrap_or_default(), &game_vars(game), wait, Duration::from_secs(30));
+    let problem =
+        run_hook(event, script.as_deref().unwrap_or_default(), &game_vars(game), wait, Duration::from_secs(30));
     if let Some(problem) = &problem {
         log::warn!("{problem}");
     }

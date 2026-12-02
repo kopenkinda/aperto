@@ -9,10 +9,10 @@
 
 use aperto_core::accounts::{self, Cookie, CookieJar, SignInDone, SignInPage, SignInResult};
 use aperto_core::model::StoreSite;
+use block2::{DynBlock, RcBlock};
 use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::*;
-use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -25,11 +25,10 @@ use objc2_foundation::{
     NSURLRequest,
 };
 use objc2_web_kit::{
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration,
-    WKWebsiteDataStore, WKWindowFeatures,
+    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::time::Duration;
 
@@ -44,11 +43,8 @@ pub fn sign_in(page: SignInPage, cx: &mut App) -> Task<Option<SignInResult>> {
     let (send, mut signals) = mpsc::unbounded();
     let window = SignInWindow::open(mtm, &page, send);
     OPEN.set(Some(window.window.clone()));
-    // The store whose session the poll asks about (DLsite).
-    let store = StoreSite::ALL
-        .into_iter()
-        .find(|store| accounts::sign_in_page(*store).is_some_and(|known| known.data_store == page.data_store));
-    let poll = store.filter(|_| page.done == SignInDone::Poll);
+    // Only DLsite's sign-in is polled.
+    let poll = (page.done == SignInDone::Poll).then_some(StoreSite::Dlsite);
     cx.spawn(async move |cx| {
         let signed_in = async |cx: &mut AsyncApp, store: StoreSite| {
             let cookies = window.cookies().await;
@@ -79,13 +75,6 @@ pub fn sign_in(page: SignInPage, cx: &mut App) -> Task<Option<SignInResult>> {
         drop(window);
         result
     })
-}
-
-/// Deletes a store's web data (sign-out). Sign-in windows keep their cookies in a data store
-/// that lives only as long as the window, so there is nothing left on disk to delete; core
-/// deletes the credential itself.
-pub fn clear_data(data_store: &str, cx: &mut App) {
-    let _ = (data_store, cx);
 }
 
 thread_local! {
@@ -179,19 +168,25 @@ impl SignInWindow {
     /// The address the page shows now.
     fn url(&self) -> String {
         // SAFETY: read on the main thread.
-        unsafe { self.web_view.URL() }.and_then(|url| url.absoluteString()).map(|url| url.to_string()).unwrap_or_default()
+        unsafe { self.web_view.URL() }
+            .and_then(|url| url.absoluteString())
+            .map(|url| url.to_string())
+            .unwrap_or_default()
     }
 
     /// Every cookie the window's data store holds, for every site the sign-in went through.
     async fn cookies(&self) -> CookieJar {
         let (send, receive) = oneshot::channel();
-        let block = CookiesBlock::leak(send);
-        // SAFETY: `getAllCookies:` takes a block it calls once on the main thread; the block is
-        // global and leaked, so it outlives the call.
-        unsafe {
-            let store = self.web_view.configuration().websiteDataStore().httpCookieStore();
-            let _: () = msg_send![&*store, getAllCookies: block];
-        }
+        let send = Cell::new(Some(send));
+        let block = RcBlock::new(move |cookies: NonNull<NSArray<NSHTTPCookie>>| {
+            // SAFETY: WebKit passes a valid array for the duration of the call.
+            let cookies = unsafe { cookies.as_ref() };
+            if let Some(send) = send.take() {
+                let _ = send.send(CookieJar(cookies.iter().map(|cookie| cookie_of(&cookie)).collect()));
+            }
+        });
+        // SAFETY: WebKit keeps (copies) the block until it has called it, on the main thread.
+        unsafe { self.web_view.configuration().websiteDataStore().httpCookieStore().getAllCookies(&block) };
         receive.await.unwrap_or_default()
     }
 }
@@ -245,14 +240,15 @@ define_class!(
     unsafe impl WKNavigationDelegate for SignInDelegate {
         /// Asked before every navigation and server redirect is requested.
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
-        fn decide_policy(&self, _web_view: &WKWebView, action: &WKNavigationAction, decide: &Block) {
+        fn decide_policy(
+            &self,
+            _web_view: &WKWebView,
+            action: &WKNavigationAction,
+            decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
             let policy =
                 if self.finishes(action) { WKNavigationActionPolicy::Cancel } else { WKNavigationActionPolicy::Allow };
-            // SAFETY: WebKit's decision handler is a block taking the policy.
-            unsafe {
-                let invoke: unsafe extern "C-unwind" fn(&Block, WKNavigationActionPolicy) = std::mem::transmute(decide.invoke);
-                invoke(decide, policy);
-            }
+            decide.call((policy,));
         }
     }
 
@@ -277,7 +273,11 @@ define_class!(
 );
 
 impl SignInDelegate {
-    fn new(mtm: MainThreadMarker, redirect: Option<&'static str>, signals: mpsc::UnboundedSender<Signal>) -> Retained<Self> {
+    fn new(
+        mtm: MainThreadMarker,
+        redirect: Option<&'static str>,
+        signals: mpsc::UnboundedSender<Signal>,
+    ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(DelegateState { redirect, signals, done: Cell::new(false) });
         // SAFETY: NSObject's init.
         unsafe { msg_send![super(this), init] }
@@ -301,73 +301,6 @@ impl SignInDelegate {
             let _ = state.signals.unbounded_send(Signal::Redirect(url));
         }
         true
-    }
-}
-
-/// The start of every Objective-C block (Blocks ABI). The app has no `block2` dependency, so
-/// the layout is written out here: enough to call the blocks WebKit hands over, and to make the
-/// one it calls back with cookies.
-#[repr(C)]
-struct Block {
-    isa: *const c_void,
-    flags: i32,
-    reserved: i32,
-    invoke: *const c_void,
-}
-
-// SAFETY: `Block` is the block layout, so a reference to it is a block.
-unsafe impl RefEncode for Block {
-    const ENCODING_REF: Encoding = Encoding::Block;
-}
-
-/// A block WebKit calls once with its cookies. It is marked global, so the runtime never copies
-/// or frees it; it is leaked instead (a few bytes per cookie read).
-#[repr(C)]
-struct CookiesBlock {
-    block: Block,
-    descriptor: &'static BlockDescriptor,
-    done: RefCell<Option<oneshot::Sender<CookieJar>>>,
-}
-
-#[repr(C)]
-struct BlockDescriptor {
-    reserved: usize,
-    size: usize,
-}
-
-// SAFETY: `CookiesBlock` starts with the block layout.
-unsafe impl RefEncode for CookiesBlock {
-    const ENCODING_REF: Encoding = Encoding::Block;
-}
-
-unsafe extern "C" {
-    static _NSConcreteGlobalBlock: u8;
-}
-
-impl CookiesBlock {
-    fn leak(done: oneshot::Sender<CookieJar>) -> &'static CookiesBlock {
-        const BLOCK_IS_GLOBAL: i32 = 1 << 28;
-        static DESCRIPTOR: BlockDescriptor = BlockDescriptor { reserved: 0, size: size_of::<CookiesBlock>() };
-        let invoke: unsafe extern "C-unwind" fn(&CookiesBlock, NonNull<NSArray<NSHTTPCookie>>) = Self::invoke;
-        Box::leak(Box::new(CookiesBlock {
-            block: Block {
-                isa: (&raw const _NSConcreteGlobalBlock).cast(),
-                flags: BLOCK_IS_GLOBAL,
-                reserved: 0,
-                invoke: invoke as *const c_void,
-            },
-            descriptor: &DESCRIPTOR,
-            done: RefCell::new(Some(done)),
-        }))
-    }
-
-    unsafe extern "C-unwind" fn invoke(block: &CookiesBlock, cookies: NonNull<NSArray<NSHTTPCookie>>) {
-        // SAFETY: WebKit passes a valid array for the duration of the call.
-        let cookies = unsafe { cookies.as_ref() };
-        let jar = CookieJar(cookies.iter().map(|cookie| cookie_of(&cookie)).collect());
-        if let Some(done) = block.done.borrow_mut().take() {
-            let _ = done.send(jar);
-        }
     }
 }
 

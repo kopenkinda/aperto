@@ -63,7 +63,8 @@ fn ps(columns: &str) -> Result<String> {
 /// Starts a program on its own with its output ignored; a thread reaps it when it ends.
 fn spawn_detached(mut command: Command) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
+    let mut child =
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
 }

@@ -138,7 +138,11 @@ pub fn releases() -> Result<Vec<Release>> {
                 && entry.files.iter().any(|file| file == "osx-arm64")
                 && entry.flavors.iter().any(|flavor| flavor == "normal")
         })
-        .map(|entry| Release { version: entry.version[1..].to_string(), chromium: entry.components.chromium, node: entry.components.node })
+        .map(|entry| Release {
+            version: entry.version[1..].to_string(),
+            chromium: entry.components.chromium,
+            node: entry.components.node,
+        })
         .collect();
     releases.sort_by(|a, b| compare_versions(&b.version, &a.version));
     Ok(releases)
@@ -238,8 +242,10 @@ fn install(core: &Aperto, version: &str, staging: &Path, cancel: &Cancel) -> Res
     if !run_tool("/usr/bin/file", &[&executable.to_string_lossy()])?.contains("arm64") {
         bail!("The downloaded runtime is not an ARM64 application.");
     }
-    let plist = executable.parent().and_then(Path::parent).map(|contents| contents.join("Info.plist")).unwrap_or_default();
-    let minimum = run_tool("/usr/libexec/PlistBuddy", &["-c", "Print :LSMinimumSystemVersion", &plist.to_string_lossy()])?;
+    let plist =
+        executable.parent().and_then(Path::parent).map(|contents| contents.join("Info.plist")).unwrap_or_default();
+    let minimum =
+        run_tool("/usr/libexec/PlistBuddy", &["-c", "Print :LSMinimumSystemVersion", &plist.to_string_lossy()])?;
     let current = run_tool("/usr/bin/sw_vers", &["-productVersion"])?;
     let minimum = minimum.trim();
     if compare_versions(current.trim(), minimum) == Ordering::Less {
@@ -266,7 +272,9 @@ fn install(core: &Aperto, version: &str, staging: &Path, cancel: &Cancel) -> Res
             sha256: expected.clone(),
             extra: Default::default(),
         });
-        for game in library.games.iter_mut().filter(|game| game.runtime.is_none() && !game.removed && game.kind() == Kind::Nwjs) {
+        for game in
+            library.games.iter_mut().filter(|game| game.runtime.is_none() && !game.removed && game.kind() == Kind::Nwjs)
+        {
             game.runtime = Some(version.to_string());
         }
         Ok(())
@@ -291,7 +299,10 @@ pub fn update_runtime(core: &Aperto, from: &str, to: &str) -> Result<()> {
     }
     let running = core.sessions.running();
     let busy = core.store.read(|library| {
-        library.listed().find(|game| game.runtime.as_deref() == Some(from) && running.contains(&game.id)).map(|game| game.name.clone())
+        library
+            .listed()
+            .find(|game| game.runtime.as_deref() == Some(from) && running.contains(&game.id))
+            .map(|game| game.name.clone())
     });
     if let Some(name) = busy {
         bail!("Close {name} before updating its runtime.");
@@ -353,7 +364,8 @@ pub fn runtime_executable(data_dir: &Path, version: &str) -> PathBuf {
 
 /// The one sha256 for `nwjs-v<v>-osx-arm64.zip` in a SHASUMS256 manifest.
 pub fn archive_digest(manifest: &str, version: &str) -> Result<String> {
-    static LINE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^([a-fA-F0-9]{64})\s+\*?(.+)$").unwrap());
+    static LINE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^([a-fA-F0-9]{64})\s+\*?(.+)$").unwrap());
     let filename = format!("nwjs-v{version}-osx-arm64.zip");
     let matches: Vec<String> = manifest
         .split('\n')
@@ -380,7 +392,8 @@ pub fn verify_manifest(manifest: &[u8], signature: &str) -> Result<()> {
     if format!("{:X}", key.fingerprint()) != "1E8BEE8D5B0C4CBCD6D19E2678680FA9E21BB40A" {
         bail!("Unexpected NW.js signing key.");
     }
-    let (signature, _) = DetachedSignature::from_string(signature).context("The runtime checksum manifest is not signed.")?;
+    let (signature, _) =
+        DetachedSignature::from_string(signature).context("The runtime checksum manifest is not signed.")?;
     let verified = signature.verify(&key, manifest).is_ok()
         || key.public_subkeys.iter().any(|subkey| signature.verify(subkey, manifest).is_ok());
     if !verified {

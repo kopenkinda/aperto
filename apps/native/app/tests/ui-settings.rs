@@ -6,7 +6,10 @@ use aperto_app::ui::settings::accounts::AccountRow;
 use aperto_core::accounts::AccountState;
 use aperto_core::model::StoreSite;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, TestAppContext, Window, div};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, TestAppContext, Window,
+    div,
+};
 use std::time::{Duration, Instant};
 
 struct Rows(Vec<Entity<AccountRow>>);
@@ -21,7 +24,11 @@ impl Render for Rows {
 /// settled every account (so it cannot overwrite the states a test sets).
 fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<AppState>, AnyWindowHandle) {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("library.json"), r#"{"version":1,"games":[],"runtimes":[],"launches":[],"backups":[]}"#).unwrap();
+    std::fs::write(
+        dir.path().join("library.json"),
+        r#"{"version":1,"games":[],"runtimes":[],"launches":[],"backups":[]}"#,
+    )
+    .unwrap();
     let state = cx.update(|cx| {
         gpui_kit::init(cx);
         aperto_app::theme::init(cx);
@@ -29,13 +36,16 @@ fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<AppState>, AnyWin
     });
     let core = state.read_with(cx, |state, _| state.core.clone().unwrap());
     let started = Instant::now();
-    while core.accounts.all().iter().any(|(_, state)| *state == AccountState::Checking) && started.elapsed() < Duration::from_secs(5) {
+    while core.accounts.all().iter().any(|(_, state)| *state == AccountState::Checking)
+        && started.elapsed() < Duration::from_secs(5)
+    {
         std::thread::sleep(Duration::from_millis(10));
     }
     let window = cx.update(|cx| {
         let options = gpui_kit::WindowOptions::default();
         let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
-            let rows = StoreSite::ALL.into_iter().map(|store| cx.new(|cx| AccountRow::new(store, true, window, cx))).collect();
+            let rows =
+                StoreSite::ALL.into_iter().map(|store| cx.new(|cx| AccountRow::new(store, true, window, cx))).collect();
             cx.new(|_| Rows(rows))
         })
         .unwrap();

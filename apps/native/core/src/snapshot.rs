@@ -23,6 +23,8 @@ pub struct Snapshot {
     /// Removed games whose folder still exists (Settings can restore them).
     pub removed_games: Vec<RemovedGame>,
     pub running: Vec<String>,
+    /// Games whose launch is still preparing; Stop cancels it.
+    pub preparing: Vec<String>,
     pub runtime_downloads: Vec<RuntimeDownload>,
     pub store_downloads: Vec<StoreDownload>,
     pub scanning: bool,
@@ -56,6 +58,11 @@ impl Snapshot {
 
     pub fn is_running(&self, id: &str) -> bool {
         self.running.iter().any(|running| running == id)
+    }
+
+    /// Running, or still preparing to: the page shows Stop.
+    pub fn is_active(&self, id: &str) -> bool {
+        self.is_running(id) || self.preparing.iter().any(|preparing| preparing == id)
     }
 
     pub fn is_missing(&self, id: &str) -> bool {
@@ -100,6 +107,7 @@ pub(crate) fn snapshot(core: &Aperto) -> Snapshot {
         missing,
         removed_games,
         running: core.sessions.running(),
+        preparing: core.sessions.preparing(),
         runtime_downloads: core.runtime_downloads.list(),
         store_downloads: core.downloads.list(),
         scanning: core.scans.scanning(),

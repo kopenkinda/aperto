@@ -56,6 +56,9 @@ pub fn install_once(folder: &Path, build: impl FnOnce(&Path) -> Result<String>) 
     partial.push(format!(".{}.partial", uuid::Uuid::new_v4()));
     let partial = PathBuf::from(partial);
     let result = (|| {
+        if let Some(parent) = folder.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let record = build(&partial)?;
         fs::create_dir_all(&partial)?;
         fs::write(partial.join(".installed"), &record)?;

@@ -43,9 +43,8 @@ pub struct ArchivedEntry {
 }
 
 static PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.part([0-9]+)\.rar$").unwrap());
-static ARCHIVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:\.part[0-9]+\.rar|\.7z\.001|\.zip\.001|\.zip|\.7z|\.rar)$").unwrap()
-});
+static ARCHIVE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:\.part[0-9]+\.rar|\.7z\.001|\.zip\.001|\.zip|\.7z|\.rar)$").unwrap());
 
 /// The archive's file name without its extension and volume suffix (`Game.part1.rar`: `Game`).
 fn stem(file_name: &str) -> &str {
@@ -123,7 +122,8 @@ pub fn unarchive(
     let recorded = core.store.update(|library| {
         let games: Vec<_> = library.games.iter_mut().filter(|game| within(&game.folder, &folder_text)).collect();
         if games.is_empty() {
-            let copy = report.iter().flat_map(|report| &report.duplicates).find(|copy| within(&copy.folder, &folder_text));
+            let copy =
+                report.iter().flat_map(|report| &report.duplicates).find(|copy| within(&copy.folder, &folder_text));
             match copy {
                 Some(copy) => bail!("{name} holds a copy of {}, which is already in your library.", copy.of),
                 None => bail!("{name} was unarchived to {folder_text}, but Aperto found no game it can run in it."),
@@ -140,7 +140,13 @@ pub fn unarchive(
 
 /// Lists, extracts into a temporary folder beside the archive, checks, and publishes the result
 /// under a free name. Nothing is left behind on failure or cancel; the archive is never touched.
-fn extract(binary: &Path, archive: &Path, password: Option<&str>, cancel: &Cancel, on_progress: OnProgress) -> Result<PathBuf> {
+fn extract(
+    binary: &Path,
+    archive: &Path,
+    password: Option<&str>,
+    cancel: &Cancel,
+    on_progress: OnProgress,
+) -> Result<PathBuf> {
     // 7zz reads one line from stdin; Press refuses longer or multi-line passwords too.
     if password.is_some_and(|password| password.len() > 4096 || password.contains(['\n', '\r'])) {
         return Err(PasswordNeeded.into());
@@ -201,13 +207,15 @@ fn check_listing(binary: &Path, archive: &Path, password: Option<&str>) -> Resul
         }
         return Err(anyhow!("{}", stderr.trim()).context("Press could not read this archive."));
     }
-    let unsafe_archive = || anyhow!("This archive holds files that could land outside its folder, so Aperto will not unarchive it.");
+    let unsafe_archive =
+        || anyhow!("This archive holds files that could land outside its folder, so Aperto will not unarchive it.");
     let mut encrypted = false;
     for block in stdout.split("\n\n").filter(|block| !block.trim().is_empty()) {
         let mut seen = HashSet::new();
         let mut path = None;
         for line in block.lines().filter(|line| !line.trim().is_empty() && line.trim() != "Enter password:") {
-            let Some((key, value)) = line.split_once(" = ").or_else(|| line.strip_suffix(" =").map(|key| (key, ""))) else {
+            let Some((key, value)) = line.split_once(" = ").or_else(|| line.strip_suffix(" =").map(|key| (key, "")))
+            else {
                 continue;
             };
             // A key twice in one entry makes the listing ambiguous.
@@ -221,10 +229,8 @@ fn check_listing(binary: &Path, archive: &Path, password: Option<&str>) -> Resul
             }
         }
         let Some(path) = path else { continue };
-        let escapes = path.is_empty()
-            || path.starts_with('/')
-            || path.contains('\\')
-            || path.split('/').any(|part| part == "..");
+        let escapes =
+            path.is_empty() || path.starts_with('/') || path.contains('\\') || path.split('/').any(|part| part == "..");
         if escapes {
             return Err(unsafe_archive());
         }
@@ -244,7 +250,8 @@ fn run_extraction(
     let output = std::ffi::OsString::from(format!("-o{}", temporary.display()));
     // `-snld20` keeps the links inside Mac app bundles (`X.framework/X -> Versions/Current/X`),
     // which 7zz otherwise refuses; `check_links` then refuses any that lead outside.
-    let switches = ["x", "-y", "-aou", "-bb0", "-snld20", "-bsp1", "-bso0", "-bse2", "-sccUTF-8"].map(std::ffi::OsStr::new);
+    let switches =
+        ["x", "-y", "-aou", "-bb0", "-snld20", "-bsp1", "-bso0", "-bse2", "-sccUTF-8"].map(std::ffi::OsStr::new);
     let mut args = switches.to_vec();
     args.extend([output.as_os_str(), std::ffi::OsStr::new("--"), archive.as_os_str()]);
     let mut child = start(binary, &args, password)?;
@@ -258,8 +265,13 @@ fn run_extraction(
                 && read > 0
             {
                 for segment in String::from_utf8_lossy(&buffer[..read]).split('\u{8}') {
-                    if let Some(percent) = PERCENT.captures(segment.trim()).and_then(|found| found[1].parse::<f64>().ok()) {
-                        on_progress(Progress { detail: "Unarchiving…".into(), fraction: Some((percent / 100.0).min(1.0)) });
+                    if let Some(percent) =
+                        PERCENT.captures(segment.trim()).and_then(|found| found[1].parse::<f64>().ok())
+                    {
+                        on_progress(Progress {
+                            detail: "Unarchiving…".into(),
+                            fraction: Some((percent / 100.0).min(1.0)),
+                        });
                     }
                 }
             }
@@ -339,7 +351,13 @@ fn publish(temporary: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
         .map(|entry| entry.path())
         .collect();
     let source = match entries.as_slice() {
-        [only] if only.is_dir() && !only.is_symlink() && !only.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app")) => only.clone(),
+        [only]
+            if only.is_dir()
+                && !only.is_symlink()
+                && !only.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app")) =>
+        {
+            only.clone()
+        }
         _ => temporary.to_path_buf(),
     };
     let from = CString::new(source.as_os_str().as_bytes())?;
@@ -364,10 +382,14 @@ mod tests {
 
     #[test]
     fn shows_only_the_first_volume_of_a_set() {
-        for name in ["Game.zip", "Game.7z", "Game.RAR", "Game.7z.001", "Game.zip.001", "Game.part1.rar", "Game.part01.rar"] {
+        for name in
+            ["Game.zip", "Game.7z", "Game.RAR", "Game.7z.001", "Game.zip.001", "Game.part1.rar", "Game.part01.rar"]
+        {
             assert!(is_first_volume(name), "{name}");
         }
-        for name in ["Game.7z.002", "Game.z01", "Game.r00", "Game.part2.rar", "Game.part10.rar", "Game.exe", "Game.tar.gz"] {
+        for name in
+            ["Game.7z.002", "Game.z01", "Game.r00", "Game.part2.rar", "Game.part10.rar", "Game.exe", "Game.tar.gz"]
+        {
             assert!(!is_first_volume(name), "{name}");
         }
         assert_eq!(stem("Moon_Road-1.2.part01.rar"), "Moon_Road-1.2");
@@ -406,7 +428,11 @@ mod tests {
         let Some(binary) = press() else { return };
         let dir = tempfile::tempdir().unwrap();
         let games = fs::canonicalize(dir.path()).unwrap();
-        for (name, entry) in [("traversal.zip", "../evil.txt"), ("absolute.zip", "/tmp/aperto-evil.txt"), ("backslash.zip", "..\\evil.txt")] {
+        for (name, entry) in [
+            ("traversal.zip", "../evil.txt"),
+            ("absolute.zip", "/tmp/aperto-evil.txt"),
+            ("backslash.zip", "..\\evil.txt"),
+        ] {
             let archive = games.join(name);
             zip(&archive, &[("ok.txt", "fine"), (entry, "escaped")], &[]);
             let error = extract(&binary, &archive, None, &Cancel::new(), never()).unwrap_err();

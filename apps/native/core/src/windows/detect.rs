@@ -36,7 +36,9 @@ pub fn inspect_windows(folder: &Path) -> Option<Candidate> {
     let mut name = None;
     for location in [Some(folder.as_path()), folder.parent()].into_iter().flatten() {
         let Some(base) = location.file_name().filter(|_| location != home) else { break };
-        if let Some(readable) = meaningful_name(&readable_name(&base.to_string_lossy())).filter(|name| name.contains(' ')) {
+        if let Some(readable) =
+            meaningful_name(&readable_name(&base.to_string_lossy())).filter(|name| name.contains(' '))
+        {
             name = Some(readable);
             break;
         }
@@ -133,7 +135,12 @@ mod tests {
         let shelf = tempfile::tempdir().unwrap();
         let witch = write(
             &shelf.path().join("Witch_v1.2/Part-Time Witch"),
-            &[("PartTimeWitch.exe", 100), ("UnityCrashHandler64.exe", 500), ("UnityPlayer.dll", 0), ("PartTimeWitch_Data/app.info", 5)],
+            &[
+                ("PartTimeWitch.exe", 100),
+                ("UnityCrashHandler64.exe", 500),
+                ("UnityPlayer.dll", 0),
+                ("PartTimeWitch_Data/app.info", 5),
+            ],
         );
         let (exe, data) = main_executable(&witch).unwrap();
         assert_eq!(exe, witch.join("PartTimeWitch.exe"));
@@ -145,7 +152,8 @@ mod tests {
         );
         assert_eq!(chosen(&ember).as_deref(), Some("EmberRoad.exe"));
 
-        let kenzen = write(&shelf.path().join("Kenzen"), &[("Kenzen 3 Installer.exe", 1), ("Kenzen 3 Installer-1.bin", 0)]);
+        let kenzen =
+            write(&shelf.path().join("Kenzen"), &[("Kenzen 3 Installer.exe", 1), ("Kenzen 3 Installer-1.bin", 0)]);
         assert_eq!(chosen(&kenzen), None);
         // Under another name, a lone exe beside numbered installer parts is still a setup program.
         let disguised = write(&shelf.path().join("Disguised"), &[("Disguised.exe", 1), ("data-1.bin", 0)]);

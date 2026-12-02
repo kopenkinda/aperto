@@ -55,7 +55,8 @@ fn find(data_dir: &Path) -> Vec<(String, String, ComponentKind)> {
     let game = ComponentKind::Game;
     for version in subfolders(&data_dir.join("renpy")) {
         // An empty marker records a release without an Apple Silicon build; nothing else is kept.
-        let marker = std::fs::read_to_string(data_dir.join("renpy").join(&version).join(".installed")).unwrap_or_default();
+        let marker =
+            std::fs::read_to_string(data_dir.join("renpy").join(&version).join(".installed")).unwrap_or_default();
         if !marker.is_empty() {
             found.push((format!("renpy/{version}"), format!("Ren'Py {version}"), game(Kind::Renpy)));
         }
@@ -130,7 +131,8 @@ fn remove(data_dir: &Path, id: &str) -> Result<()> {
 /// Bytes the games' folders take (`du -sk`), which is far faster than walking them here.
 /// Folders inside another listed folder are counted once, and missing ones are skipped.
 pub fn library_size(core: &Aperto) -> Result<u64> {
-    let folders: Vec<String> = core.store.read(|library| library.games.iter().map(|game| game.folder.clone()).collect());
+    let folders: Vec<String> =
+        core.store.read(|library| library.games.iter().map(|game| game.folder.clone()).collect());
     let mut distinct: Vec<&String> = Vec::new();
     for folder in &folders {
         let nested = folders.iter().any(|other| other != folder && folder.starts_with(&format!("{other}/")));
@@ -192,7 +194,10 @@ mod tests {
         assert!(listed[0].size >= 1000);
         remove(dir.path(), "renpy/8.6.0").unwrap();
         assert!(!list(dir.path()).iter().any(|item| item.id == "renpy/8.6.0"));
-        assert_eq!(remove(dir.path(), "runtimes/0.117.0").unwrap_err().to_string(), "That download is no longer there.");
+        assert_eq!(
+            remove(dir.path(), "runtimes/0.117.0").unwrap_err().to_string(),
+            "That download is no longer there."
+        );
         assert!(dir.path().join("runtimes/0.117.0").exists());
     }
 }

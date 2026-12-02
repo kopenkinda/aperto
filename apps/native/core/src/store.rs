@@ -52,12 +52,7 @@ pub fn owned_path(base: &Path, category: &str, id: &str) -> Result<PathBuf> {
 /// Writes `file` through a temp file in the same folder (exclusive create, `mode`, fsync), runs
 /// `before_rename` (which may refuse by returning an error), then renames over the target. The
 /// temp file is always removed.
-pub fn atomic_write(
-    file: &Path,
-    data: &[u8],
-    mode: u32,
-    before_rename: Option<&dyn Fn() -> Result<()>>,
-) -> Result<()> {
+pub fn atomic_write(file: &Path, data: &[u8], mode: u32, before_rename: Option<&dyn Fn() -> Result<()>>) -> Result<()> {
     let parent = file.parent().ok_or_else(|| anyhow!("{} has no folder", file.display()))?;
     fs::create_dir_all(parent)?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -317,7 +312,9 @@ impl Store {
                     _ => None,
                 };
                 let image = game.image(slot).map(String::from);
-                let inline = image.as_deref().and_then(|image| INLINE_IMAGE.captures(image).map(|c| (c[0].len(), c[1].to_string())));
+                let inline = image
+                    .as_deref()
+                    .and_then(|image| INLINE_IMAGE.captures(image).map(|c| (c[0].len(), c[1].to_string())));
                 if let (Some(image), Some((prefix, kind))) = (&image, inline) {
                     let Ok(data) = base64::engine::general_purpose::STANDARD.decode(&image[prefix..]) else { continue };
                     let ext = if kind == "jpeg" { "jpg" } else { kind.as_str() };
@@ -335,8 +332,8 @@ impl Store {
                     if image.is_some() && image == was {
                         // Same image, but the game's folder moved (relink): move its file along.
                         if let Some(to) = to.filter(|to| *to != from) {
-                            let moved = to.parent().map(fs::create_dir_all).transpose().is_ok()
-                                && fs::copy(&from, &to).is_ok();
+                            let moved =
+                                to.parent().map(fs::create_dir_all).transpose().is_ok() && fs::copy(&from, &to).is_ok();
                             if moved {
                                 let _ = fs::remove_file(&from);
                             }
@@ -379,8 +376,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path(), Notifier::default()).unwrap();
         assert_eq!(store.revision(), 0);
-        store.update(|library| Ok(library.games.push(game(&dir.path().join("Moon"))))).unwrap();
-        store.update(|library| Ok(library.games[0].tags = vec!["rpg".into()])).unwrap();
+        store
+            .update(|library| {
+                library.games.push(game(&dir.path().join("Moon")));
+                Ok(())
+            })
+            .unwrap();
+        store
+            .update(|library| {
+                library.games[0].tags = vec!["rpg".into()];
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(store.revision(), 2);
         let reopened = Store::open(dir.path(), Notifier::default()).unwrap();
         assert_eq!(reopened.library(), store.library());
@@ -418,7 +425,12 @@ mod tests {
     fn takes_up_outside_edits_but_ignores_its_own_writes_and_half_written_files() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path(), Notifier::default()).unwrap();
-        store.update(|library| Ok(library.games.push(game(&dir.path().join("Moon"))))).unwrap();
+        store
+            .update(|library| {
+                library.games.push(game(&dir.path().join("Moon")));
+                Ok(())
+            })
+            .unwrap();
         assert!(!store.reload_if_edited(), "own write");
         fs::write(store.file(), "{\"version\": 1, \"games\": [").unwrap();
         assert!(!store.reload_if_edited(), "half-written");
@@ -475,9 +487,19 @@ mod tests {
         assert!(!fs::read_to_string(store.file()).unwrap().contains("base64"));
 
         // A new display image at the same path survives; clearing the icon removes the file.
-        store.update(|library| Ok(library.games[0].artwork = Some(inline_image(b"other", "png")))).unwrap();
+        store
+            .update(|library| {
+                library.games[0].artwork = Some(inline_image(b"other", "png"));
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"other");
-        store.update(|library| Ok(library.games[0].artwork = None)).unwrap();
+        store
+            .update(|library| {
+                library.games[0].artwork = None;
+                Ok(())
+            })
+            .unwrap();
         assert!(!file.exists());
     }
 

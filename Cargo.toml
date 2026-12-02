@@ -29,7 +29,6 @@ base64 = "0.23"
 hex = "0.4"
 url = "2"
 percent-encoding = "2"
-roxmltree = "0.21"
 
 # Files, processes, platform
 dirs = "7"
@@ -46,7 +45,6 @@ ureq = { version = "3", features = ["json"] }
 sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
-tar = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 # Electron safeStorage import (secrets/*.bin) and NW.js release signature
@@ -61,6 +59,7 @@ gpui-kit = "0.12.0"
 futures = "0.3"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 objc2 = "0.6"
+block2 = "0.6"
 objc2-foundation = "0.3.2"
 objc2-app-kit = "0.3.2"
 objc2-web-kit = "0.3.2"
@@ -70,6 +69,4 @@ objc2-web-kit = "0.3.2"
 opt-level = 2
 
 [workspace.lints.cargo]
-# Dependencies are picked up front so parallel builders never edit manifests; some stay unused
-# until their module is written. The integrator sets this back to "warn" once all modules land.
-unused_dependencies = "allow"
+unused_dependencies = "warn"

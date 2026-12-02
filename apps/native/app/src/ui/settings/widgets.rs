@@ -3,16 +3,16 @@
 //! agent logos, remote images, and copy helpers.
 
 use crate::state::AppState;
-use aperto_core::model::{Site, StoreSite};
+use aperto_core::model::Site;
 use aperto_core::{Aperto, Result};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
-use gpui_kit::base::TestTextExt as _;
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 /// One surface's busy flag and last error (Electron `useTask`). Shared as an entity so a child
 /// view (the tag manager) can run tasks on its parent's state.
@@ -74,7 +74,12 @@ pub fn shown_error(error: &anyhow::Error) -> Option<String> {
 
 /// One setting row (Electron `Field`): 144px label column, the control, and a hint below it that
 /// may hold a link.
-pub fn field(label: impl Into<SharedString>, control: impl IntoElement, hint: Option<AnyElement>, cx: &App) -> AnyElement {
+pub fn field(
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+    hint: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     div()
         .px_4()
@@ -92,16 +97,9 @@ pub fn field(label: impl Into<SharedString>, control: impl IntoElement, hint: Op
                 .font_weight(FontWeight::MEDIUM)
                 .child(label.into()),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(control)
-                .when_some(hint, |column, hint| column.child(div().text_xs().text_color(theme.muted_foreground).child(hint))),
-        )
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(control).when_some(hint, |column, hint| {
+            column.child(div().text_xs().text_color(theme.muted_foreground).child(hint))
+        }))
         .into_any_element()
 }
 
@@ -190,54 +188,6 @@ pub fn site_list(sites: &[Site]) -> String {
         [one] => one.to_string(),
         [a, b] => format!("{a} and {b}"),
         [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-    }
-}
-
-/// A store's favicon (also used for link sites).
-pub fn store_logo(store: StoreSite, size: Pixels) -> AnyElement {
-    logo(store.as_str(), size)
-}
-
-pub fn site_logo(site: Site, size: Pixels) -> AnyElement {
-    logo(site.as_str(), size)
-}
-
-// TODO(integrator): switch to ui-main's shared logos once `apps/native/app/assets` lands; the
-// reference app's files are the same images.
-static LOGOS: LazyLock<HashMap<&'static str, Arc<Image>>> = LazyLock::new(|| {
-    let png = |bytes: &'static [u8]| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
-    let svg = |bytes: &'static [u8]| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()));
-    HashMap::from([
-        ("steam", png(include_bytes!("../../../../../desktop/src/assets/favicons/steam.png"))),
-        ("epic", png(include_bytes!("../../../../../desktop/src/assets/favicons/epic.png"))),
-        ("gog", png(include_bytes!("../../../../../desktop/src/assets/favicons/gog.png"))),
-        ("itch", png(include_bytes!("../../../../../desktop/src/assets/favicons/itch.png"))),
-        ("dlsite", png(include_bytes!("../../../../../desktop/src/assets/favicons/dlsite.png"))),
-        ("f95", png(include_bytes!("../../../../../desktop/src/assets/favicons/f95.png"))),
-        ("agent:claude", svg(include_bytes!("../../../../../desktop/src/assets/logos/claude.svg"))),
-        ("agent:codex", svg(include_bytes!("../../../../../desktop/src/assets/logos/codex.svg"))),
-        ("agent:copilot", svg(include_bytes!("../../../../../desktop/src/assets/logos/copilot.svg"))),
-        ("agent:cursor-agent", svg(include_bytes!("../../../../../desktop/src/assets/logos/cursor.svg"))),
-        ("agent:gemini", svg(include_bytes!("../../../../../desktop/src/assets/logos/gemini.svg"))),
-        ("agent:opencode", svg(include_bytes!("../../../../../desktop/src/assets/logos/opencode.svg"))),
-        ("agent:pi", svg(include_bytes!("../../../../../desktop/src/assets/logos/pi.svg"))),
-        ("agent:qwen", svg(include_bytes!("../../../../../desktop/src/assets/logos/qwen.svg"))),
-    ])
-});
-
-fn logo(key: &str, size: Pixels) -> AnyElement {
-    match LOGOS.get(key) {
-        Some(image) => img(image.clone()).size(size).flex_shrink_0().rounded(px(3.)).object_fit(ObjectFit::Contain).into_any_element(),
-        None => div().size(size).flex_shrink_0().into_any_element(),
-    }
-}
-
-/// A coding agent's logo; agents without one get a generic icon.
-pub fn agent_logo(id: &str) -> AnyElement {
-    if LOGOS.contains_key(format!("agent:{id}").as_str()) {
-        logo(&format!("agent:{id}"), px(16.))
-    } else {
-        Icon::new(IconName::Bot).size(px(16.)).flex_shrink_0().into_any_element()
     }
 }
 
@@ -368,7 +318,9 @@ pub fn ago(time: &str, now_ms: i64) -> Option<String> {
         (0, _) => "today".into(),
         (-1, "day") => "yesterday".into(),
         (1, "day") => "tomorrow".into(),
-        (value, unit) if value < 0 => format!("{} ago", count(value.unsigned_abs() as usize, unit, &format!("{unit}s"))),
+        (value, unit) if value < 0 => {
+            format!("{} ago", count(value.unsigned_abs() as usize, unit, &format!("{unit}s")))
+        }
         (value, unit) => format!("in {}", count(value as usize, unit, &format!("{unit}s"))),
     })
 }

@@ -38,7 +38,8 @@ pub fn legendary(core: &Aperto) -> Result<PathBuf> {
         let url = format!("https://github.com/derrod/legendary/releases/download/{VERSION}/{name}");
         let data = net::fetch_pinned(&url, hash, "Legendary download", Duration::from_secs(300))?;
         fs::create_dir_all(partial)?;
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(partial.join("legendary"))?;
+        let mut file =
+            fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(partial.join("legendary"))?;
         std::io::Write::write_all(&mut file, &data)?;
         Ok(String::new())
     })?;
@@ -183,10 +184,19 @@ pub fn parse_progress(output: &str) -> Option<(String, f64)> {
 }
 
 /// `legendary --yes install` into `staging`; returns the folder Legendary created.
-pub fn install(core: &Aperto, game: &OwnedGame, staging: &Path, cancel: &Cancel, on_progress: OnProgress) -> Result<PathBuf> {
+pub fn install(
+    core: &Aperto,
+    game: &OwnedGame,
+    staging: &Path,
+    cancel: &Cancel,
+    on_progress: OnProgress,
+) -> Result<PathBuf> {
     let title = &game.title;
     let mac = game.platforms.contains(&Platform::Mac);
-    if !mac && !Path::new(crate::windows::crossover::WINE).exists() && crate::windows::sikarugir::list_wrappers().is_empty() {
+    if !mac
+        && !Path::new(crate::windows::crossover::WINE).exists()
+        && crate::windows::sikarugir::list_wrappers().is_empty()
+    {
         bail!("{title} only has a Windows version, which needs CrossOver or a Sikarugir wrapper.");
     }
     let binary = legendary(core)?;
@@ -319,7 +329,10 @@ fn run(core: &Aperto, binary: &Path, args: &[&str]) -> Result<Output> {
 /// The account `legendary status --json` names, if signed in.
 fn account_in(stdout: &[u8]) -> Option<String> {
     let status: Value = serde_json::from_slice(stdout).ok()?;
-    status["account"].as_str().filter(|account| !account.is_empty() && *account != "<not logged in>").map(str::to_string)
+    status["account"]
+        .as_str()
+        .filter(|account| !account.is_empty() && *account != "<not logged in>")
+        .map(str::to_string)
 }
 
 fn last_line(output: &Output) -> String {
@@ -372,7 +385,12 @@ fi"#,
         assert_eq!(
             summary,
             [
-                ("Fir", vec![Platform::Mac, Platform::Windows], Some("https://cdn1.epicgames.com/fir.jpg"), "Campo Santo"),
+                (
+                    "Fir",
+                    vec![Platform::Mac, Platform::Windows],
+                    Some("https://cdn1.epicgames.com/fir.jpg"),
+                    "Campo Santo"
+                ),
                 ("Sal", vec![Platform::Windows], None, ""),
             ]
         );
@@ -401,8 +419,9 @@ mkdir -p "$7/Firewatch" && echo game > "$7/Firewatch/Firewatch.app""#,
             platforms: vec![Platform::Mac],
         };
         let reports = std::sync::Mutex::new(Vec::new());
-        let folder = install(&core, &game, &staging, &Cancel::new(), &|progress| reports.lock().unwrap().push(progress.detail))
-            .unwrap();
+        let folder =
+            install(&core, &game, &staging, &Cancel::new(), &|progress| reports.lock().unwrap().push(progress.detail))
+                .unwrap();
         assert_eq!(folder, staging.join("Firewatch"));
         assert!(reports.lock().unwrap().contains(&"42.50%, 00:00:07 left".to_string()));
     }

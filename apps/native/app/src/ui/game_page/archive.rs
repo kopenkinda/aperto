@@ -10,11 +10,11 @@ use aperto_core::scan::archives::{ArchivedEntry, PasswordNeeded};
 use aperto_core::task::Progress;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
-use gpui_kit::component::Disableable as _;
 use gpui_kit::{prelude::*, *};
 use std::path::{Path, PathBuf};
 
@@ -29,7 +29,12 @@ pub(super) struct ArchiveJob {
 }
 
 impl GamePage {
-    pub(super) fn render_archive(&mut self, entry: &ArchivedEntry, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_archive(
+        &mut self,
+        entry: &ArchivedEntry,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let size = std::fs::metadata(&entry.path).map_or(0, |meta| meta.len());
         let running = self.archive.archive.as_deref() == Some(entry.path.as_path());
@@ -39,40 +44,69 @@ impl GamePage {
         let path = entry.path.clone();
         let file: SharedString = entry.path.to_string_lossy().into_owned().into();
         let fact = |label: &'static str, value: String| {
-            div().flex().flex_col().gap(px(2.)).min_w_0().child(div().text_xs().text_color(theme.muted_foreground).child(label)).child(div().truncate().child(value))
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .min_w_0()
+                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+                .child(div().truncate().child(value))
         };
         div()
             .flex()
             .flex_col()
             .child(
-                div().h(px(256.)).flex().items_end().gap_5().px_8().pb_6().child(
-                    div()
-                        .size(px(112.))
-                        .flex_shrink_0()
-                        .rounded(px(18.))
-                        .bg(theme.muted)
-                        .border_1()
-                        .border_color(theme.foreground.opacity(0.1))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(common::icon(Lucide::Archive, 40.).text_color(theme.muted_foreground)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pb_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(entry.name.clone()))
-                                .child(div().rounded(px(6.)).bg(theme.secondary).px_2().py(px(2.)).text_xs().font_weight(FontWeight::MEDIUM).child("Archived")),
-                        )
-                        .child(div().mt_1().truncate().text_xs().text_color(theme.muted_foreground).child(file.clone())),
-                ),
+                div()
+                    .h(px(256.))
+                    .flex()
+                    .items_end()
+                    .gap_5()
+                    .px_8()
+                    .pb_6()
+                    .child(
+                        div()
+                            .size(px(112.))
+                            .flex_shrink_0()
+                            .rounded(px(18.))
+                            .bg(theme.muted)
+                            .border_1()
+                            .border_color(theme.foreground.opacity(0.1))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(common::icon(Lucide::Archive, 40.).text_color(theme.muted_foreground)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pb_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(entry.name.clone()))
+                                    .child(
+                                        div()
+                                            .rounded(px(6.))
+                                            .bg(theme.secondary)
+                                            .px_2()
+                                            .py(px(2.))
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Archived"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .mt_1()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(file.clone()),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -100,13 +134,19 @@ impl GamePage {
                                     .label("Unarchive")
                                     .loading(running)
                                     .disabled(other)
-                                    .on_click(cx.listener(move |this, _, window, cx| this.unarchive(path.clone(), None, window, cx))),
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.unarchive(path.clone(), None, window, cx)
+                                    })),
                             )
                             .when(running, |this| {
-                                this.child(Button::new("stop-unarchive").outline().large().h(px(44.)).label("Stop").on_click(cx.listener(|this, _, _, cx| {
-                                    this.archive.cancel.cancel();
-                                    cx.notify();
-                                })))
+                                this.child(
+                                    Button::new("stop-unarchive").outline().large().h(px(44.)).label("Stop").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.archive.cancel.cancel();
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
                             }),
                     )
                     .child(
@@ -117,7 +157,10 @@ impl GamePage {
                             .min_w_0()
                             .child(fact("Size", model::format_size(size)))
                             .when_some(progress, |this, progress| {
-                                let percent = progress.fraction.map(|fraction| format!(" {}%", (fraction * 100.).round())).unwrap_or_default();
+                                let percent = progress
+                                    .fraction
+                                    .map(|fraction| format!(" {}%", (fraction * 100.).round()))
+                                    .unwrap_or_default();
                                 this.child(fact("Progress", format!("{}{percent}", progress.detail)))
                             }),
                     )
@@ -135,7 +178,13 @@ impl GamePage {
                     }),
             )
             .when_some(error, |this, error| {
-                this.child(div().px_8().py_6().child(common::alert(true, None, None, Some(div().child(error).into_any_element()), cx)))
+                this.child(div().px_8().py_6().child(common::alert(
+                    true,
+                    None,
+                    None,
+                    Some(div().child(error).into_any_element()),
+                    cx,
+                )))
             })
             .into_any_element()
     }
@@ -151,20 +200,27 @@ impl GamePage {
         let path = archive.clone();
         let task = self.state.update(cx, |state, cx| {
             state.command(cx, move |core| {
-                let folder = aperto_core::scan::archives::unarchive(core, &path, password.as_deref(), &cancel, &move |progress| {
-                    let _ = tx.unbounded_send(progress);
-                })?;
+                let folder = aperto_core::scan::archives::unarchive(
+                    core,
+                    &path,
+                    password.as_deref(),
+                    &cancel,
+                    &move |progress| {
+                        let _ = tx.unbounded_send(progress);
+                    },
+                )?;
                 Ok(game_in(core, &folder))
             })
         });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             while let Some(progress) = rx.next().await {
-                if this.update(cx, |this, cx| {
-                    this.archive.progress = Some(progress);
-                    cx.notify();
-                })
-                .is_err()
+                if this
+                    .update(cx, |this, cx| {
+                        this.archive.progress = Some(progress);
+                        cx.notify();
+                    })
+                    .is_err()
                 {
                     return;
                 }
@@ -179,7 +235,9 @@ impl GamePage {
                         }
                     }
                     Err(error) if error.is::<PasswordNeeded>() => this.ask_password(archive, window, cx),
-                    Err(error) if !aperto_core::error::is_cancelled(&error) => this.archive.error = Some((archive, error.to_string())),
+                    Err(error) if !aperto_core::error::is_cancelled(&error) => {
+                        this.archive.error = Some((archive, error.to_string()))
+                    }
                     Err(_) => {}
                 }
                 cx.notify();
@@ -206,22 +264,43 @@ impl GamePage {
                         .flex()
                         .flex_col()
                         .gap_4()
-                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("This archive needs a password."))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("This archive needs a password."),
+                        )
                         .child(Input::new(&input).id("archive-password")),
                 )
                 .footer(
                     DialogFooter::new()
-                        .child(Button::new("password-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("password-unarchive").primary().label("Unarchive").on_click(move |_, window, cx| {
-                            let archive = archive.clone();
-                            submit
-                                .update(cx, |this, cx| {
-                                    let password = this.archive.password.take().map(|input| input.read(cx).value().to_string());
-                                    window.close_dialog(cx);
-                                    this.unarchive(archive, password.filter(|password| !password.is_empty()), window, cx);
-                                })
-                                .ok();
-                        })),
+                        .child(
+                            Button::new("password-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(Button::new("password-unarchive").primary().label("Unarchive").on_click(
+                            move |_, window, cx| {
+                                let archive = archive.clone();
+                                submit
+                                    .update(cx, |this, cx| {
+                                        let password = this
+                                            .archive
+                                            .password
+                                            .take()
+                                            .map(|input| input.read(cx).value().to_string());
+                                        window.close_dialog(cx);
+                                        this.unarchive(
+                                            archive,
+                                            password.filter(|password| !password.is_empty()),
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                    .ok();
+                            },
+                        )),
                 )
         });
     }
@@ -230,5 +309,8 @@ impl GamePage {
 /// The library game whose folder is `folder` (the unarchived copy), to show it next.
 fn game_in(core: &aperto_core::Aperto, folder: &Path) -> Option<String> {
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-    core.library().listed().find(|game| Path::new(&game.folder) == folder || Path::new(&game.root).starts_with(&folder)).map(|game| game.id.clone())
+    core.library()
+        .listed()
+        .find(|game| Path::new(&game.folder) == folder || Path::new(&game.root).starts_with(&folder))
+        .map(|game| game.id.clone())
 }

@@ -3,8 +3,7 @@
 
 use crate::Aperto;
 use crate::error::{Context as _, Result, anyhow, bail};
-use crate::launch::remote::remote_archive;
-use crate::stores::remote_zip::extract_zip;
+use crate::stores::remote_zip::{RemoteZip, extract_zip};
 use crate::task::Cancel;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Condvar, LazyLock, Mutex};
@@ -108,7 +107,8 @@ fn release_asset(name: &str) -> Result<(String, String)> {
 fn download_asset(name: &str, file: &Path, cancel: &Cancel) -> Result<()> {
     let (url, digest) = release_asset(name)?;
     let request = crate::net::agent(Duration::from_secs(20 * 60)).get(&url);
-    crate::net::download_to(request, file, cancel, &|_, _| {}).with_context(|| format!("Could not download {name}."))?;
+    crate::net::download_to(request, file, cancel, &|_, _| {})
+        .with_context(|| format!("Could not download {name}."))?;
     if crate::store::sha256_hex(&std::fs::read(file)?) != digest {
         bail!("The downloaded {name} did not match its published checksum.");
     }
@@ -159,7 +159,7 @@ fn rtp(data_dir: &Path, name: &str, cancel: &Cancel) -> Result<PathBuf> {
         LazyLock::new(|| regex::Regex::new(r"^RTP/([^/]+)/((?:Audio|Fonts|Graphics)/.+)$").unwrap());
     let folder = data_dir.join("mkxp-z/rtp").join(name);
     crate::net::install_once(&folder, |partial| {
-        let archive = remote_archive("https://github.com/m5kro/mkxp-z/releases/download/launcher/RTP.zip", cancel)?;
+        let archive = RemoteZip::open("https://github.com/m5kro/mkxp-z/releases/download/launcher/RTP.zip", cancel)?;
         let select = |entry: &str| {
             let captures = ENTRY.captures(entry)?;
             (&captures[1] == name).then(|| captures[2].to_string())

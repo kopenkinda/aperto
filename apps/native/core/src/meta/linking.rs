@@ -104,7 +104,7 @@ pub fn details(site: Site, id: &str) -> Result<MetadataDetails> {
                 bail!("Invalid game reference.");
             }
             // Guests see no post images on F95zone, so a thread gives tags but no banner.
-            let thread = stores::f95::thread(id).ok_or_else(|| anyhow!("F95zone could not be reached. Try again."))?;
+            let thread = stores::f95::thread(id)?;
             Ok(MetadataDetails { tags: thread.tags, banner: None })
         }
     }
@@ -584,28 +584,6 @@ fn itch_details(id: &str) -> Result<MetadataDetails> {
 
 // DLsite ----------------------------------------------------------------------------------------
 
-static DLSITE_WORK: LazyLock<Regex> = LazyLock::new(|| regex("^[RVB]J[0-9]{6,8}$"));
-
-fn dlsite_floor(work: &str) -> &'static str {
-    if work.starts_with("VJ") {
-        "pro"
-    } else if work.starts_with("BJ") {
-        "books"
-    } else {
-        "maniax"
-    }
-}
-
-/// One DLsite work's details in English where DLsite has them; `None` when it is not found.
-fn dlsite_product(work: &str) -> Option<Value> {
-    if !DLSITE_WORK.is_match(work) {
-        return None;
-    }
-    let url = format!("https://www.dlsite.com/{}/api/=/product.json?workno={work}&locale=en_US", dlsite_floor(work));
-    let mut body = json(&url)?;
-    Some(body.get_mut(0)?.take()).filter(Value::is_object)
-}
-
 /// DLsite's doujin and commercial works matching a query. The store search answers with its
 /// results page, from which the work numbers are read, then each work's details.
 fn search_dlsite(query: &str) -> Vec<MetadataMatch> {
@@ -623,7 +601,7 @@ fn search_dlsite(query: &str) -> Vec<MetadataMatch> {
         }
     }
     works.truncate(6);
-    parallel(&works, |work| dlsite_product(work))
+    parallel(&works, |work| stores::dlsite::product(work))
         .into_iter()
         .flatten()
         .filter_map(|product| dlsite_match(&product))
@@ -663,11 +641,11 @@ fn dlsite_match(product: &Value) -> Option<MetadataMatch> {
 
 /// A DLsite work's genres as tags. Its main image is a cover, not a wide banner.
 fn dlsite_details(work: &str) -> Result<MetadataDetails> {
-    if !DLSITE_WORK.is_match(work) {
+    if !stores::dlsite::is_work(work) {
         bail!("Invalid game reference.");
     }
-    let product =
-        dlsite_product(work).ok_or_else(|| anyhow!("DLsite could not be reached or no longer lists this work."))?;
+    let product = stores::dlsite::product(work)
+        .ok_or_else(|| anyhow!("DLsite could not be reached or no longer lists this work."))?;
     let genres = names_in(&product["genres"], Some("name"));
     Ok(MetadataDetails { tags: model::normalize_tags(&genres), banner: None })
 }

@@ -63,7 +63,13 @@ pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
 
 /// Downloads the best upload (Mac, then Windows, then web; no demos) into `staging`; returns the
 /// downloaded file.
-pub fn download(core: &Aperto, game: &OwnedGame, staging: &Path, cancel: &Cancel, on_progress: OnProgress) -> Result<PathBuf> {
+pub fn download(
+    core: &Aperto,
+    game: &OwnedGame,
+    staging: &Path,
+    cancel: &Cancel,
+    on_progress: OnProgress,
+) -> Result<PathBuf> {
     let key = key(core)?;
     let uploads = call(core, &key, &format!("/games/{}/uploads?download_key_id={}", game.game_id, game.id))?;
     let upload = choose_upload(&uploads, &game.title)?;
@@ -82,9 +88,8 @@ pub fn download(core: &Aperto, game: &OwnedGame, staging: &Path, cancel: &Cancel
     let name = basename(&upload.filename).unwrap_or("download");
     let file = staging.join(name);
     let mut progress = ByteProgress::new(on_progress);
-    save(&mut response, &file, cancel, &mut |received| progress.report(received, total)).map_err(|error| {
-        if crate::error::is_cancelled(&error) { error } else { error.context(failed()) }
-    })?;
+    save(&mut response, &file, cancel, &mut |received| progress.report(received, total))
+        .map_err(|error| if crate::error::is_cancelled(&error) { error } else { error.context(failed()) })?;
     Ok(file)
 }
 
@@ -95,8 +100,10 @@ fn key(core: &Aperto) -> Result<String> {
 
 /// A call to itch.io's API with the user's key. A refused key marks the account expired.
 fn call(core: &Aperto, key: &str, path: &str) -> Result<Value> {
-    let Ok(mut response) =
-        net::agent(Duration::from_secs(20)).get(format!("{API}{path}")).header("Authorization", format!("Bearer {key}")).call()
+    let Ok(mut response) = net::agent(Duration::from_secs(20))
+        .get(format!("{API}{path}"))
+        .header("Authorization", format!("Bearer {key}"))
+        .call()
     else {
         bail!(UNREACHABLE);
     };
@@ -132,11 +139,12 @@ fn platforms(item: &Value) -> Vec<Platform> {
     let has = |name: &str| {
         item["traits"].as_array().is_some_and(|traits| traits.iter().any(|trait_| trait_ == name)) || item[name] == true
     };
-    let mut found: Vec<Platform> = [("p_osx", Platform::Mac), ("p_windows", Platform::Windows), ("p_linux", Platform::Linux)]
-        .into_iter()
-        .filter(|(name, _)| has(name))
-        .map(|(_, platform)| platform)
-        .collect();
+    let mut found: Vec<Platform> =
+        [("p_osx", Platform::Mac), ("p_windows", Platform::Windows), ("p_linux", Platform::Linux)]
+            .into_iter()
+            .filter(|(name, _)| has(name))
+            .map(|(_, platform)| platform)
+            .collect();
     if item["type"] == "html" {
         found.push(Platform::Web);
     }
@@ -247,7 +255,12 @@ pub(super) fn basename(name: &str) -> Option<&str> {
 
 /// Streams a response body into a new file (exclusive, 0600), checking `cancel` between chunks
 /// and reporting the bytes received so far. Returns the byte count.
-pub(super) fn save(response: &mut Response<Body>, file: &Path, cancel: &Cancel, on_bytes: &mut dyn FnMut(u64)) -> Result<u64> {
+pub(super) fn save(
+    response: &mut Response<Body>,
+    file: &Path,
+    cancel: &Cancel,
+    on_bytes: &mut dyn FnMut(u64),
+) -> Result<u64> {
     let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
     let mut reader = response.body_mut().as_reader();
     let mut buffer = vec![0; 256 * 1024];
@@ -358,7 +371,10 @@ mod tests {
             {"id": 4, "filename": "mac.zip", "type": "default", "p_osx": true}
         ]});
         assert_eq!(choose_upload(&body, "Lust Quest").unwrap().filename, "mac.zip");
-        let error = choose_upload(&json!({"uploads": [{"id": 1, "filename": "a.zip", "demo": true, "p_osx": true}]}), "Lust Quest");
+        let error = choose_upload(
+            &json!({"uploads": [{"id": 1, "filename": "a.zip", "demo": true, "p_osx": true}]}),
+            "Lust Quest",
+        );
         assert_eq!(error.unwrap_err().to_string(), "Lust Quest has no Mac, Windows, or web download on itch.io.");
     }
 }

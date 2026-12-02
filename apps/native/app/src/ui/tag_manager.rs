@@ -143,7 +143,14 @@ impl TagManager {
         .detach();
     }
 
-    fn tag_row(&self, index: usize, tag: &str, n: usize, color: Option<TagColor>, cx: &mut Context<Self>) -> AnyElement {
+    fn tag_row(
+        &self,
+        index: usize,
+        tag: &str,
+        n: usize,
+        color: Option<TagColor>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let open = self.menu.as_deref() == Some(tag);
         let weak = cx.entity().downgrade();
@@ -169,7 +176,9 @@ impl TagManager {
                         .tooltip(format!("Rename, recolor, block, or delete {tag}")),
                 )
                 .content(move |_, _, cx| {
-                    weak.upgrade().map(|this| this.read(cx).menu_content(&weak, &tag, n, color, cx)).unwrap_or_else(|| div().into_any_element())
+                    weak.upgrade()
+                        .map(|this| this.read(cx).menu_content(&weak, &tag, n, color, cx))
+                        .unwrap_or_else(|| div().into_any_element())
                 })
         };
         div()
@@ -188,54 +197,79 @@ impl TagManager {
             .into_any_element()
     }
 
-    fn menu_content(&self, weak: &WeakEntity<Self>, tag: &str, n: usize, color: Option<TagColor>, cx: &App) -> AnyElement {
+    fn menu_content(
+        &self,
+        weak: &WeakEntity<Self>,
+        tag: &str,
+        n: usize,
+        color: Option<TagColor>,
+        cx: &App,
+    ) -> AnyElement {
         let theme = cx.theme();
         let target = self.target(cx);
         let library = &self.state.read(cx).snapshot.library;
         let merges = target != tag && library.games.iter().any(|game| game.tags.contains(&target));
-        let helper = if merges { format!("Press Return to merge into “{target}”.") } else { "Press Return to rename it on every game.".into() };
-        let colors = std::iter::once(None).chain(TagColor::ALL.into_iter().map(Some)).enumerate().map(|(index, option)| {
-            let name = option.map_or("No color", |color| color.as_str());
-            let (weak, tag) = (weak.clone(), tag.to_string());
-            div()
-                .id(("tag-color", index))
-                .size_6()
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_2()
-                .border_color(if option == color { theme.foreground.opacity(0.6) } else { gpui_kit::transparent_black() })
-                .hover(|style| style.bg(theme.foreground.opacity(0.1)))
-                .cursor_pointer()
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
-                .child(dot(option, px(16.), cx))
-                .on_click(move |_, _, cx| {
-                    let tag = tag.clone();
-                    weak.update(cx, |this, cx| {
-                        widgets::run(&this.task, cx, move |core| tags::set_tag_color(core, &tag, option), |_, _| {});
+        let helper = if merges {
+            format!("Press Return to merge into “{target}”.")
+        } else {
+            "Press Return to rename it on every game.".into()
+        };
+        let colors =
+            std::iter::once(None).chain(TagColor::ALL.into_iter().map(Some)).enumerate().map(|(index, option)| {
+                let name = option.map_or("No color", |color| color.as_str());
+                let (weak, tag) = (weak.clone(), tag.to_string());
+                div()
+                    .id(("tag-color", index))
+                    .size_6()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_2()
+                    .border_color(if option == color {
+                        theme.foreground.opacity(0.6)
+                    } else {
+                        gpui_kit::transparent_black()
                     })
-                    .ok();
-                })
-        });
+                    .hover(|style| style.bg(theme.foreground.opacity(0.1)))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
+                    .child(dot(option, px(16.), cx))
+                    .on_click(move |_, _, cx| {
+                        let tag = tag.clone();
+                        weak.update(cx, |this, cx| {
+                            widgets::run(
+                                &this.task,
+                                cx,
+                                move |core| tags::set_tag_color(core, &tag, option),
+                                |_, _| {},
+                            );
+                        })
+                        .ok();
+                    })
+            });
         let actions = if self.confirming {
             let (delete_weak, cancel_weak, tag) = (weak.clone(), weak.clone(), tag.to_string());
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(Button::new("delete-tag-confirm").danger().small().label(format!("Delete from {}", count(n, "game", "games"))).on_click(
-                    move |_, _, cx| {
-                        let tag = tag.clone();
-                        delete_weak
-                            .update(cx, |this, cx| {
-                                this.menu = None;
-                                widgets::run(&this.task, cx, move |core| tags::delete_tag(core, &tag), |_, _| {});
-                                cx.notify();
-                            })
-                            .ok();
-                    },
-                ))
+                .child(
+                    Button::new("delete-tag-confirm")
+                        .danger()
+                        .small()
+                        .label(format!("Delete from {}", count(n, "game", "games")))
+                        .on_click(move |_, _, cx| {
+                            let tag = tag.clone();
+                            delete_weak
+                                .update(cx, |this, cx| {
+                                    this.menu = None;
+                                    widgets::run(&this.task, cx, move |core| tags::delete_tag(core, &tag), |_, _| {});
+                                    cx.notify();
+                                })
+                                .ok();
+                        }),
+                )
                 .child(Button::new("delete-tag-cancel").ghost().small().label("Cancel").on_click(move |_, _, cx| {
                     cancel_weak
                         .update(cx, |this, cx| {
@@ -311,7 +345,11 @@ fn auto_tag_report(report: &linking::AutoTagReport) -> String {
         } else {
             format!("Tagged {}.", count(report.tagged.len(), "game", "games"))
         },
-        if report.banners.is_empty() { String::new() } else { format!("Added {}.", count(report.banners.len(), "banner", "banners")) },
+        if report.banners.is_empty() {
+            String::new()
+        } else {
+            format!("Added {}.", count(report.banners.len(), "banner", "banners"))
+        },
         if report.unmatched.is_empty() {
             String::new()
         } else {
@@ -378,7 +416,8 @@ impl Render for TagManager {
         } else if let Some(report) = &self.report {
             report.clone()
         } else if shown_sites.is_empty() {
-            "Adds tags and banners from the pages games are linked to. Tick a site under Links to look up the others.".into()
+            "Adds tags and banners from the pages games are linked to. Tick a site under Links to look up the others."
+                .into()
         } else {
             format!(
                 "Looks up games not yet linked on {searched} and adds their tags where the title matches exactly, and gives games without a banner the store's. Games without a clear match can be linked on their pages."
@@ -405,7 +444,10 @@ impl Render for TagManager {
                         Button::new("refill-tags")
                             .link()
                             .xsmall()
-                            .label(format!("Re-add missing tags from the pages of {}", count(linked, "linked game", "linked games")))
+                            .label(format!(
+                                "Re-add missing tags from the pages of {}",
+                                count(linked, "linked game", "linked games")
+                            ))
                             .tooltip("Tags you removed by hand come back too, unless they are blocked.")
                             .disabled(self.tagging)
                             .on_click(cx.listener(|this, _, _, cx| this.find_online(true, cx))),
@@ -413,23 +455,24 @@ impl Render for TagManager {
                 )
             });
 
-        let blocked = div().flex().flex_col().gap(px(6.)).child(self.blocked.clone()).when(!single.is_empty(), |column| {
-            let label = if single.len() == 1 {
-                "Block the 1 tag only one game has".to_string()
-            } else {
-                format!("Block the {} tags only one game has", single.len())
-            };
-            column.child(
-                div().flex().child(
-                    Button::new("block-single")
-                        .link()
-                        .xsmall()
-                        .label(label)
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.block(single.clone(), cx))),
-                ),
-            )
-        });
+        let blocked =
+            div().flex().flex_col().gap(px(6.)).child(self.blocked.clone()).when(!single.is_empty(), |column| {
+                let label = if single.len() == 1 {
+                    "Block the 1 tag only one game has".to_string()
+                } else {
+                    format!("Block the {} tags only one game has", single.len())
+                };
+                column.child(
+                    div().flex().child(
+                        Button::new("block-single")
+                            .link()
+                            .xsmall()
+                            .label(label)
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.block(single.clone(), cx))),
+                    ),
+                )
+            });
 
         let query = self.query.read(cx).value().trim().to_lowercase();
         let rows: Vec<AnyElement> = counts
@@ -439,7 +482,11 @@ impl Render for TagManager {
             .map(|(index, (tag, n))| self.tag_row(index, tag, *n, library.tag_color(tag), cx))
             .collect();
         let empty = rows.is_empty().then(|| {
-            div().px_2().py_1().text_color(theme.muted_foreground).child(if counts.is_empty() { "No tags yet." } else { "No tags match." })
+            div().px_2().py_1().text_color(theme.muted_foreground).child(if counts.is_empty() {
+                "No tags yet."
+            } else {
+                "No tags match."
+            })
         });
         let list = div()
             .flex()
@@ -447,21 +494,23 @@ impl Render for TagManager {
             .gap_2()
             .px_4()
             .py_3()
-            .child(Input::new(&self.query).id("search-tags").prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground)))
+            .child(
+                Input::new(&self.query)
+                    .id("search-tags")
+                    .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground)),
+            )
             .child(div().id("tag-list").mx(px(-8.)).max_h(px(288.)).overflow_y_scroll().children(rows).children(empty));
 
         div()
             .flex()
             .flex_col()
             .child(field("Find online", find, Some(hint(find_hint)), cx))
-            .child(
-                div().border_t_1().border_color(theme.border).child(field(
-                    "Blocked",
-                    blocked,
-                    Some(hint(format!("Removed from every game and never added again, by hand or from {sites}."))),
-                    cx,
-                )),
-            )
+            .child(div().border_t_1().border_color(theme.border).child(field(
+                "Blocked",
+                blocked,
+                Some(hint(format!("Removed from every game and never added again, by hand or from {sites}."))),
+                cx,
+            )))
             .child(div().border_t_1().border_color(theme.border).child(list))
     }
 }
@@ -475,7 +524,14 @@ mod tests {
     fn reports_say_one_tag_and_one_game() {
         let report = linking::RefillReport { refilled: vec![("Ember".into(), 1)], failed: vec!["Moon".into()] };
         assert_eq!(refill_report(&report), "Added 1 tag back to 1 game. Could not read the pages of Moon.");
-        let report = linking::AutoTagReport { tagged: vec![], unmatched: vec!["A".into(), "B".into()], banners: vec!["C".into()] };
-        assert_eq!(auto_tag_report(&report), "No new games were tagged. Added 1 banner. No clear match for A, B. Link them on their pages.");
+        let report = linking::AutoTagReport {
+            tagged: vec![],
+            unmatched: vec!["A".into(), "B".into()],
+            banners: vec!["C".into()],
+        };
+        assert_eq!(
+            auto_tag_report(&report),
+            "No new games were tagged. Added 1 banner. No clear match for A, B. Link them on their pages."
+        );
     }
 }

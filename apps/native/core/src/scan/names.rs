@@ -14,15 +14,12 @@ static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static REVERSE_DNS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^[a-z]+(?:\.[a-z0-9_-]+){2,}$").unwrap());
+static REVERSE_DNS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[a-z]+(?:\.[a-z0-9_-]+){2,}$").unwrap());
 
 // Release labels in download folder names, as in `HeMaidHerFall-0.9.7-mac-Compressed`.
 static RELEASE_TAGS: LazyLock<FancyRegex> = LazyLock::new(|| {
-    FancyRegex::new(
-        r"(?i)(?:^|[\s\-(])(?:mac|macos|osx|pc|win|win64|compressed|full|final|repack)(?=$|[\s\-)])",
-    )
-    .unwrap()
+    FancyRegex::new(r"(?i)(?:^|[\s\-(])(?:mac|macos|osx|pc|win|win64|compressed|full|final|repack)(?=$|[\s\-)])")
+        .unwrap()
 });
 static VERSION_WORDS: LazyLock<FancyRegex> = LazyLock::new(|| {
     FancyRegex::new(
@@ -106,6 +103,9 @@ mod tests {
         );
         assert_eq!(versioned_name("Moon Road 1.0.2", Path::new("/games/Moon_Road_v1.0.2"), root), "Moon Road 1.0.2");
         // A version above the scan root belongs to something else.
-        assert_eq!(versioned_name("Moon Road", Path::new("/games/v2.0/Moon Road"), Path::new("/games/v2.0")), "Moon Road");
+        assert_eq!(
+            versioned_name("Moon Road", Path::new("/games/v2.0/Moon Road"), Path::new("/games/v2.0")),
+            "Moon Road"
+        );
     }
 }

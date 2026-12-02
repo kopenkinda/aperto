@@ -15,7 +15,8 @@ pub fn extract_icon(exe: &Path) -> Option<PathBuf> {
     let icon = read_icon(&file)?;
     let png = icon.starts_with(PNG);
     let bytes = if png { icon } else { wrap_ico(&icon)? };
-    let output = std::env::temp_dir().join(format!("aperto-icon-{}.{}", uuid::Uuid::new_v4(), if png { "png" } else { "ico" }));
+    let output =
+        std::env::temp_dir().join(format!("aperto-icon-{}.{}", uuid::Uuid::new_v4(), if png { "png" } else { "ico" }));
     std::fs::write(&output, bytes).ok()?;
     Some(output)
 }
@@ -57,7 +58,8 @@ struct Resources<'a> {
 impl Resources<'_> {
     /// File offset of a relative virtual address.
     fn at(&self, address: u64) -> Option<u64> {
-        let (start, _, offset) = self.sections.iter().find(|(start, size, _)| address >= *start && address < start + size)?;
+        let (start, _, offset) =
+            self.sections.iter().find(|(start, size, _)| address >= *start && address < start + size)?;
         Some(offset + address - start)
     }
 

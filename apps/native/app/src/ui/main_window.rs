@@ -7,17 +7,13 @@ use aperto_core::model::Slot;
 use aperto_core::scan::ScanReport;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
-
-// `<data>/ui.json`. Lives beside lib.rs; declared here until lib.rs lists it.
-#[path = "../prefs.rs"]
-pub mod prefs;
 
 /// Marks that the window's key bindings are registered (once per app).
 struct KeysBound;
@@ -48,7 +44,7 @@ impl MainWindow {
         // The saved sort applies from the first frame.
         let data_dir = state.read(cx).core.as_ref().map(|core| core.data_dir.clone());
         if let Some(data_dir) = data_dir {
-            let sort = prefs::load(&data_dir).sort;
+            let sort = crate::prefs::load(&data_dir).sort;
             state.update(cx, |state, _| state.sort = sort);
         }
         let page = cx.new(|cx| GamePage::new(window, cx));
@@ -102,7 +98,8 @@ impl MainWindow {
                 }
             }
         }
-        let scan = state.snapshot.last_scan.as_ref().filter(|scan| visible_scan(scan)).map(|scan| scan.finished_at.clone());
+        let scan =
+            state.snapshot.last_scan.as_ref().filter(|scan| visible_scan(scan)).map(|scan| scan.finished_at.clone());
         for file in stale {
             cx.remove_asset::<ImgResourceLoader>(&Resource::Path(file.into()));
         }
@@ -138,30 +135,37 @@ impl MainWindow {
     fn render_toasts(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let state = self.state.read(cx);
-        let toast = |cx: &App| {
-            div().bg(cx.theme().popover).rounded(px(10.)).shadow_lg()
-        };
+        let toast = |cx: &App| div().bg(cx.theme().popover).rounded(px(10.)).shadow_lg();
         let mut toasts: Vec<AnyElement> = Vec::new();
         if let Some(error) = &state.load_error {
-            let alert = common::alert(true, None, Some("The library is unavailable"), Some(div().child(error.clone()).into_any_element()), cx);
+            let alert = common::alert(
+                true,
+                None,
+                Some("The library is unavailable"),
+                Some(div().child(error.clone()).into_any_element()),
+                cx,
+            );
             toasts.push(toast(cx).child(alert.bg(theme.popover)).into_any_element());
         }
         if let Some(error) = self.sidebar.read(cx).error.clone() {
             let sidebar = self.sidebar.downgrade();
-            let alert = common::alert(true, None, None, Some(div().pr_8().child(error).into_any_element()), cx).relative().bg(theme.popover).child(dismiss(
-                "dismiss-error",
-                move |_, _, cx| {
+            let alert = common::alert(true, None, None, Some(div().pr_8().child(error).into_any_element()), cx)
+                .relative()
+                .bg(theme.popover)
+                .child(dismiss("dismiss-error", move |_, _, cx| {
                     sidebar.update(cx, |sidebar, cx| sidebar.dismiss_error(cx)).ok();
-                },
-            ));
+                }));
             toasts.push(toast(cx).child(alert).into_any_element());
         }
-        let scan = state.snapshot.last_scan.clone().filter(|scan| visible_scan(scan) && self.dismissed_scan.as_ref() != Some(&scan.finished_at));
+        let scan = state
+            .snapshot
+            .last_scan
+            .clone()
+            .filter(|scan| visible_scan(scan) && self.dismissed_scan.as_ref() != Some(&scan.finished_at));
         if let Some(scan) = scan {
             toasts.push(toast(cx).child(self.scan_summary(&scan, cx)).into_any_element());
         }
-        div().absolute().bottom_4().right_4().w(px(352.)).flex().flex_col().gap_2().children(toasts)
-            .into_any_element()
+        div().absolute().bottom_4().right_4().w(px(352.)).flex().flex_col().gap_2().children(toasts).into_any_element()
     }
 
     fn scan_summary(&self, scan: &ScanReport, cx: &Context<Self>) -> AnyElement {
@@ -172,10 +176,18 @@ impl MainWindow {
             parts.push(format!("Added {} {}", scan.added.len(), plural(scan.added.len(), "game", "games")));
         }
         if !scan.removed.is_empty() {
-            parts.push(format!("removed {} missing {}", scan.removed.len(), plural(scan.removed.len(), "game", "games")));
+            parts.push(format!(
+                "removed {} missing {}",
+                scan.removed.len(),
+                plural(scan.removed.len(), "game", "games")
+            ));
         }
         if !scan.duplicates.is_empty() {
-            parts.push(format!("ignored {} {}", scan.duplicates.len(), plural(scan.duplicates.len(), "duplicate", "duplicates")));
+            parts.push(format!(
+                "ignored {} {}",
+                scan.duplicates.len(),
+                plural(scan.duplicates.len(), "duplicate", "duplicates")
+            ));
         }
         if !scan.problems.is_empty() {
             parts.push(format!("{} unreadable", scan.problems.len()));
@@ -216,11 +228,15 @@ impl MainWindow {
                 this.child(
                     div()
                         .text_color(theme.muted_foreground)
-                        .child(common::text_link("scan-details", if self.scan_expanded { "Hide details" } else { "Show details" }, cx.listener(|this, _, _, cx| {
-                            this.scan_expanded = !this.scan_expanded;
-                            this.arm_scan_timer(cx);
-                            cx.notify();
-                        })))
+                        .child(common::text_link(
+                            "scan-details",
+                            if self.scan_expanded { "Hide details" } else { "Show details" },
+                            cx.listener(|this, _, _, cx| {
+                                this.scan_expanded = !this.scan_expanded;
+                                this.arm_scan_timer(cx);
+                                cx.notify();
+                            }),
+                        ))
                         .when(self.scan_expanded, |this| {
                             this.child(
                                 div()
@@ -249,7 +265,11 @@ fn visible_scan(scan: &ScanReport) -> bool {
 
 /// The X at a toast's top right.
 fn dismiss(id: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
-    div().absolute().top_2().right_2().child(Button::new(id).ghost().xsmall().icon(Lucide::X).accessibility_label("Dismiss").on_click(on_click))
+    div()
+        .absolute()
+        .top_2()
+        .right_2()
+        .child(Button::new(id).ghost().xsmall().icon(Lucide::X).accessibility_label("Dismiss").on_click(on_click))
 }
 
 impl Render for MainWindow {

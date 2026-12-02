@@ -1,9 +1,9 @@
 //! Settings > Runtimes: NW.js versions, the downloads Aperto keeps for Ren'Py, RPG Maker and
 //! Epic games (spec: ui-settings.md §2.5).
 
+use super::common;
 use super::widgets::{self, count};
 use super::{Choice, Settings};
-use super::common;
 use aperto_core::launch::components::{Component, ComponentKind};
 use aperto_core::launch::nwjs;
 use aperto_core::model::{self, Kind};
@@ -24,7 +24,8 @@ impl Settings {
         let mut rows: Vec<AnyElement> = Vec::new();
 
         for (index, runtime) in installed.iter().enumerate() {
-            let users = snapshot.library.games.iter().filter(|game| game.runtime.as_deref() == Some(&runtime.version)).count();
+            let users =
+                snapshot.library.games.iter().filter(|game| game.runtime.as_deref() == Some(&runtime.version)).count();
             let newest = newest.clone().unwrap_or_default();
             let outdated = users > 0 && model::compare_versions(&newest, &runtime.version).is_gt();
             let version = runtime.version.clone();
@@ -36,7 +37,9 @@ impl Settings {
                     .small()
                     .icon(IconName::ArrowUp)
                     .label(format!("Update {} to {newest}", if users == 1 { "game" } else { "games" }))
-                    .tooltip(format!("Switch {whom} to NW.js {newest}. This version stays installed, so a game can go back to it."))
+                    .tooltip(format!(
+                        "Switch {whom} to NW.js {newest}. This version stays installed, so a game can go back to it."
+                    ))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let (from, to) = (from.clone(), to.clone());
@@ -59,12 +62,11 @@ impl Settings {
                         div()
                             .flex_1()
                             .child(format!("NW.js {}", runtime.version))
-                            .child(
-                                div()
-                                    .ml_2()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(if users > 0 { count(users, "game", "games") } else { "unused".into() }),
-                            )
+                            .child(div().ml_2().text_color(cx.theme().muted_foreground).child(if users > 0 {
+                                count(users, "game", "games")
+                            } else {
+                                "unused".into()
+                            }))
                             .flex(),
                     )
                     .children(update)
@@ -84,21 +86,28 @@ impl Settings {
                     .pr_2()
                     .pl_4()
                     .child(Spinner::new().small())
-                    .child(div().flex_1().min_w_0().truncate().child(format!("NW.js {} · {}", download.version, download.detail)))
-                    .child(Button::new(("cancel-runtime", index)).ghost().small().label("Cancel").on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("NW.js {} · {}", download.version, download.detail)),
+                    )
+                    .child(Button::new(("cancel-runtime", index)).ghost().small().label("Cancel").on_click(
+                        cx.listener(move |this, _, _, cx| {
                             // Errors are ignored, as in Electron.
                             if let Some(core) = &this.state.read(cx).core {
                                 core.runtime_downloads.cancel(&version);
                             }
-                        },
-                    )))
+                        }),
+                    ))
                     .into_any_element(),
             );
         }
 
         let chosen = self.release.read(cx).selected_value().cloned();
-        let already = chosen.as_ref().is_some_and(|version| installed.iter().any(|runtime| runtime.version == version.as_str()));
+        let already =
+            chosen.as_ref().is_some_and(|version| installed.iter().any(|runtime| runtime.version == version.as_str()));
         let install = if self.releases.is_empty() {
             Button::new("load-releases")
                 .outline()
@@ -135,12 +144,16 @@ impl Settings {
                 .px_4()
                 .py_3()
                 .child(div().flex().items_center().gap_2().child(install))
-                .child(widgets::hint("Official macOS ARM64 builds, verified before installing. New games use the newest one."))
+                .child(widgets::hint(
+                    "Official macOS ARM64 builds, verified before installing. New games use the newest one.",
+                ))
                 .text_xs()
                 .into_any_element(),
         );
         let components = self.components.clone();
-        let of = |kind: ComponentKind| components.as_ref().map(|list| list.iter().filter(|item| item.kind == kind).cloned().collect::<Vec<_>>());
+        let of = |kind: ComponentKind| {
+            components.as_ref().map(|list| list.iter().filter(|item| item.kind == kind).cloned().collect::<Vec<_>>())
+        };
         let cheat_menu = of(ComponentKind::Game(Kind::Nwjs)).filter(|list| !list.is_empty());
         if let Some(list) = cheat_menu {
             rows.extend(self.downloads("nwjs", Some(list), None, cx));
@@ -173,7 +186,13 @@ impl Settings {
     }
 
     /// Electron's `Downloads` list: each removable, then the hint (`None` items: still reading).
-    fn downloads(&mut self, key: &'static str, items: Option<Vec<Component>>, hint: Option<&'static str>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn downloads(
+        &mut self,
+        key: &'static str,
+        items: Option<Vec<Component>>,
+        hint: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let busy = self.task.read(cx).busy;
         let muted = cx.theme().muted_foreground;
         let mut rows: Vec<AnyElement> = items
@@ -240,7 +259,11 @@ impl Settings {
                             .iter()
                             .enumerate()
                             .map(|(index, release)| {
-                                let label = if index == 0 { format!("{} (latest)", release.version) } else { release.version.clone() };
+                                let label = if index == 0 {
+                                    format!("{} (latest)", release.version)
+                                } else {
+                                    release.version.clone()
+                                };
                                 Choice::new(release.version.clone(), label)
                             })
                             .collect();

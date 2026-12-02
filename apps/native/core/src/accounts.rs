@@ -15,8 +15,8 @@
 
 use crate::Aperto;
 use crate::error::{Context, Result, bail};
-use crate::stores;
 use crate::model::StoreSite;
+use crate::stores;
 use crate::task::Notifier;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -32,9 +32,13 @@ pub enum AccountState {
     SignedOut,
     /// Verifying the stored credential.
     Checking,
-    SignedIn { name: String },
+    SignedIn {
+        name: String,
+    },
     /// The store refused the stored credential; the user signs in again.
-    Expired { name: String },
+    Expired {
+        name: String,
+    },
 }
 
 impl AccountState {
@@ -127,12 +131,14 @@ impl Accounts {
                 security_framework::passwords::set_generic_password(KEYCHAIN_SERVICE, store.as_str(), secret.as_bytes())
                     .context("The Keychain is not available to keep the key safe.")
             }
-            (None, None) => match security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, store.as_str()) {
-                Err(error) if error.code() != ERR_SEC_ITEM_NOT_FOUND => {
-                    Err(error).context("The Keychain could not be changed.")
+            (None, None) => {
+                match security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, store.as_str()) {
+                    Err(error) if error.code() != ERR_SEC_ITEM_NOT_FOUND => {
+                        Err(error).context("The Keychain could not be changed.")
+                    }
+                    _ => Ok(()),
                 }
-                _ => Ok(()),
-            },
+            }
         }
     }
 
@@ -223,8 +229,6 @@ pub struct SignInPage {
     pub done: SignInDone,
     /// Epic only gives its code to a browser that says it is the launcher.
     pub user_agent: Option<&'static str>,
-    /// Persistent WKWebsiteDataStore identifier for this store (cleared on sign-out).
-    pub data_store: &'static str,
 }
 
 /// What the sign-in window hands back when it finishes (not when the user closes it).
@@ -245,13 +249,11 @@ pub fn sign_in_page(store: StoreSite) -> Option<SignInPage> {
             url: "https://store.steampowered.com/login/?redir=account%2F".into(),
             done: SignInDone::Redirect("https://store.steampowered.com/account"),
             user_agent: None,
-            data_store: "steam-store",
         },
         StoreSite::Epic => SignInPage {
             url: "https://www.epicgames.com/id/login?responseType=code".into(),
             done: SignInDone::Redirect("https://localhost/launcher/authorized"),
             user_agent: Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) EpicGamesLauncher"),
-            data_store: "epic",
         },
         StoreSite::Gog => SignInPage {
             url: format!(
@@ -260,14 +262,10 @@ pub fn sign_in_page(store: StoreSite) -> Option<SignInPage> {
             ),
             done: SignInDone::Redirect(GOG_REDIRECT),
             user_agent: None,
-            data_store: "gog",
         },
-        StoreSite::Dlsite => SignInPage {
-            url: "https://play.dlsite.com/login/".into(),
-            done: SignInDone::Poll,
-            user_agent: None,
-            data_store: "dlsite",
-        },
+        StoreSite::Dlsite => {
+            SignInPage { url: "https://play.dlsite.com/login/".into(), done: SignInDone::Poll, user_agent: None }
+        }
         StoreSite::Itch => return None,
     })
 }
@@ -348,7 +346,6 @@ pub(crate) fn refused(core: &Aperto, store: StoreSite) {
 /// Startup: imports Electron secrets once (see [`import_electron_secrets`]), then verifies every
 /// store. Runs in the background. STARTUP PATH: never panics.
 pub fn verify_all(core: &Aperto) -> Result<()> {
-    stores::downloads::clean_staging(core);
     if let Err(error) = import_electron_secrets(core) {
         log::warn!("Could not import the Electron app's sign-ins: {error:#}");
     }
@@ -402,10 +399,13 @@ pub fn sign_out(core: &Aperto, store: StoreSite) -> Result<()> {
     }
     match store {
         StoreSite::Epic => stores::epic::sign_out(core)?,
+        StoreSite::Gog => {
+            // A refresh in flight would write a new token back after the sign-out.
+            let _refresh = core.stores.gog.refresh.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            core.accounts.set_credential(store, None)?;
+            *core.stores.gog.access.lock().unwrap() = None;
+        }
         _ => core.accounts.set_credential(store, None)?,
-    }
-    if store == StoreSite::Gog {
-        *core.stores.gog.access.lock().unwrap() = None;
     }
     core.stores.forget_owned(store);
     core.accounts.set(store, AccountState::SignedOut);

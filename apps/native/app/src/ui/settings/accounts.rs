@@ -8,9 +8,9 @@ use aperto_core::accounts::{self, AccountState};
 use aperto_core::model::StoreSite;
 use aperto_core::stores;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 
@@ -33,7 +33,8 @@ impl AccountRow {
     pub fn new(store: StoreSite, library_button: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         let task = cx.new(|_| TaskState::default());
-        let mut subscriptions = vec![cx.observe(&state, |_, _, cx| cx.notify()), cx.observe(&task, |_, _, cx| cx.notify())];
+        let mut subscriptions =
+            vec![cx.observe(&state, |_, _, cx| cx.notify()), cx.observe(&task, |_, _, cx| cx.notify())];
         let key = (store == StoreSite::Itch).then(|| {
             let key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("API key"));
             subscriptions.push(cx.subscribe_in(&key, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -81,11 +82,7 @@ impl AccountRow {
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         let store = self.store;
-        widgets::run(&self.task, cx, move |core| accounts::sign_out(core, store), move |(), cx| {
-            if let Some(page) = accounts::sign_in_page(store) {
-                webview::clear_data(page.data_store, cx);
-            }
-        });
+        widgets::run(&self.task, cx, move |core| accounts::sign_out(core, store), |(), _| {});
     }
 
     fn itch_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -95,18 +92,23 @@ impl AccountRow {
         }
         let this = cx.entity().downgrade();
         let window = window.window_handle();
-        widgets::run(&self.task, cx, move |core| stores::itch::sign_in(core, &key), move |(), cx| {
-            window
-                .update(cx, |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        if let Some(key) = &this.key {
-                            key.update(cx, |key, cx| key.set_value("", window, cx));
-                        }
+        widgets::run(
+            &self.task,
+            cx,
+            move |core| stores::itch::sign_in(core, &key),
+            move |(), cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            if let Some(key) = &this.key {
+                                key.update(cx, |key, cx| key.set_value("", window, cx));
+                            }
+                        })
+                        .ok();
                     })
                     .ok();
-                })
-                .ok();
-        });
+            },
+        );
     }
 
     fn your_games(&self, window: &mut Window, cx: &mut App) {
@@ -163,7 +165,13 @@ impl AccountRow {
             .child(
                 Button::new(("sign-in", store as usize))
                     .outline()
-                    .map(|button| if busy { button.loading(true) } else { button.child(widgets::store_logo(store, px(14.))) })
+                    .map(|button| {
+                        if busy {
+                            button.loading(true)
+                        } else {
+                            button.child(crate::ui::common::site_logo(store.as_str(), true))
+                        }
+                    })
                     .label(format!("Sign in to {}", store.label()))
                     .disabled(busy || disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),

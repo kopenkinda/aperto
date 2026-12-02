@@ -49,30 +49,40 @@ pub fn card(rows: Vec<AnyElement>, cx: &App) -> Div {
         .border_1()
         .border_color(theme.border)
         .bg(tokens::card().opacity(0.4))
-        .children(rows.into_iter().enumerate().map(|(index, row)| {
-            div().when(index > 0, |row| row.border_t_1().border_color(theme.border)).child(row)
-        }))
+        .children(
+            rows.into_iter().enumerate().map(|(index, row)| {
+                div().when(index > 0, |row| row.border_t_1().border_color(theme.border)).child(row)
+            }),
+        )
 }
 
 /// One setting row: 144px label column, control column with an optional hint.
-pub fn field(label: impl Into<SharedString>, control: impl IntoElement, hint: Option<SharedString>, cx: &App) -> AnyElement {
+pub fn field(
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+    hint: Option<SharedString>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     div()
         .px_4()
         .py_3()
         .flex()
         .gap_4()
-        .child(div().w(px(144.)).flex_shrink_0().h(px(32.)).flex().items_center().text_sm().font_weight(FontWeight::MEDIUM).child(label.into()))
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .w(px(144.))
+                .flex_shrink_0()
+                .h(px(32.))
                 .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(control)
-                .when_some(hint, |column, hint| column.child(div().text_xs().text_color(theme.muted_foreground).child(hint))),
+                .items_center()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(label.into()),
         )
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(control).when_some(hint, |column, hint| {
+            column.child(div().text_xs().text_color(theme.muted_foreground).child(hint))
+        }))
         .into_any_element()
 }
 
@@ -88,7 +98,13 @@ pub fn switch_row(switch: impl IntoElement) -> Div {
 }
 
 /// shadcn Alert: bordered card box with an optional icon, title and description.
-pub fn alert(destructive: bool, icon: Option<Lucide>, title: Option<&'static str>, description: Option<AnyElement>, cx: &App) -> Div {
+pub fn alert(
+    destructive: bool,
+    icon: Option<Lucide>,
+    title: Option<&'static str>,
+    description: Option<AnyElement>,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let color = if destructive { tokens::destructive() } else { theme.foreground };
     let body = if destructive { tokens::destructive().opacity(0.9) } else { theme.muted_foreground };
@@ -117,7 +133,11 @@ pub fn alert(destructive: bool, icon: Option<Lucide>, title: Option<&'static str
 }
 
 /// An underlined inline text button ("Locate it", "Show details").
-pub fn text_link(id: impl Into<ElementId>, label: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+pub fn text_link(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div().id(id).underline().cursor_pointer().child(label.into()).on_click(on_click)
 }
 
@@ -220,7 +240,9 @@ pub fn agent_logo(id: &str, size: f32) -> AnyElement {
         ]
     });
     match LOGOS.iter().find(|(name, _)| *name == id) {
-        Some((_, logo)) => img(logo.clone()).size(px(size)).flex_shrink_0().object_fit(ObjectFit::Contain).into_any_element(),
+        Some((_, logo)) => {
+            img(logo.clone()).size(px(size)).flex_shrink_0().object_fit(ObjectFit::Contain).into_any_element()
+        }
         None => icon(Lucide::Bot, size).into_any_element(),
     }
 }
@@ -253,7 +275,14 @@ pub fn blurred(file: &Path, address: &str, sigma: f32) -> Arc<Image> {
 /// The width `text` takes in the UI font at `size` and `weight` (to fit chips on one line).
 pub fn text_width(text: &str, size: Pixels, weight: FontWeight, window: &Window, cx: &App) -> Pixels {
     let font = Font { weight, ..font(cx.theme().font_family.clone()) };
-    let run = TextRun { len: text.len(), font, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
     window.text_system().shape_line(SharedString::from(text.to_string()), size, &[run], None).width
 }
 
@@ -342,7 +371,10 @@ impl SelectDelegate for Groups {
         V: PartialEq,
     {
         self.0.iter().enumerate().find_map(|(section, (_, items))| {
-            items.iter().position(|item| item.value() == value).map(|row| IndexPath::default().section(section).row(row))
+            items
+                .iter()
+                .position(|item| item.value() == value)
+                .map(|row| IndexPath::default().section(section).row(row))
         })
     }
 
@@ -400,7 +432,9 @@ pub fn place_from_key(key: &str) -> Option<Place> {
 /// choice that picks no place (`empty`). Empty groups are left out.
 pub fn place_choices(bottles: Option<&[String]>, wrappers: &[String], empty: impl Into<SharedString>) -> Groups {
     let mut groups = vec![(None, vec![Choice::new("", empty)])];
-    for (title, app, names) in [("CrossOver", PlaceApp::Crossover, bottles.unwrap_or_default()), ("Sikarugir", PlaceApp::Sikarugir, wrappers)] {
+    for (title, app, names) in
+        [("CrossOver", PlaceApp::Crossover, bottles.unwrap_or_default()), ("Sikarugir", PlaceApp::Sikarugir, wrappers)]
+    {
         if names.is_empty() {
             continue;
         }

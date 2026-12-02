@@ -56,8 +56,12 @@ pub fn detect() -> Result<Vec<Agent>> {
     let script = format!(
         "for c in {names}; do command -v \"$c\" >/dev/null 2>&1 && printf '__APERTO_AGENT__%s\\n' \"$c\"; done; exit 0"
     );
-    let mut child =
-        Command::new(agent_shell()).args(["-lic", &script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut child = Command::new(agent_shell())
+        .args(["-lic", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
     let mut stdout = child.stdout.take().expect("piped");
     let reader = std::thread::spawn(move || {
         let mut text = String::new();
@@ -128,7 +132,10 @@ pub fn open_agent(core: &Aperto, id: &str, agent: &str, launch_id: Option<&str>)
 /// The agent's arguments for Aperto's notes and an optional first task.
 fn agent_args(agent: &str, context: &str, task: Option<&str>) -> Option<Vec<String>> {
     let first = || {
-        format!("{context}\n\n{}", task.unwrap_or("Reply only with a one-line summary of the game, then wait for my request."))
+        format!(
+            "{context}\n\n{}",
+            task.unwrap_or("Reply only with a one-line summary of the game, then wait for my request.")
+        )
     };
     let with_task = |mut args: Vec<String>| {
         args.extend(task.map(String::from));
@@ -246,19 +253,26 @@ fn context(core: &Aperto, game: &Game, folder: &Path) -> Result<String> {
         ));
     }
     if let Some(last) = library.launches.iter().find(|launch| launch.game_id == game.id) {
-        let outcome = serde_json::to_value(last.outcome).ok().and_then(|value| value.as_str().map(String::from)).unwrap_or_default();
+        let outcome = serde_json::to_value(last.outcome)
+            .ok()
+            .and_then(|value| value.as_str().map(String::from))
+            .unwrap_or_default();
         let detail = if last.detail.is_empty() { String::new() } else { format!(": {}", last.detail) };
         lines.push(format!("- Last launch: {outcome}, {}{detail}", last.started_at));
     }
     let pages: Vec<String> = model::linked_sites(game, None)
         .into_iter()
-        .filter_map(|site| game.link(site).map(|link| format!("{}: {}", site.label(), model::source_url(site, &link.id))))
+        .filter_map(|site| {
+            game.link(site).map(|link| format!("{}: {}", site.label(), model::source_url(site, &link.id)))
+        })
         .collect();
     if !pages.is_empty() {
         lines.push(format!("- Pages: {}", pages.join(", ")));
     }
     let kind_part = match kind {
-        Kind::Windows => "\"bottle\" or \"wrapper\" chooses the CrossOver bottle or Sikarugir wrapper, and \"highResolution\" the bottle's Retina mode; ",
+        Kind::Windows => {
+            "\"bottle\" or \"wrapper\" chooses the CrossOver bottle or Sikarugir wrapper, and \"highResolution\" the bottle's Retina mode; "
+        }
         Kind::Nwjs => "\"runtime\" is the NW.js version; ",
         _ => "",
     };
@@ -268,7 +282,10 @@ fn context(core: &Aperto, game: &Game, folder: &Path) -> Result<String> {
         core.store.file().display()
     ));
     if kind == Kind::Rgss {
-        lines.push(format!("- mkxp-z's settings for this game: {}", crate::store::owned_path(&core.data_dir, "mkxp-z/data", &game.id)?.display()));
+        lines.push(format!(
+            "- mkxp-z's settings for this game: {}",
+            crate::store::owned_path(&core.data_dir, "mkxp-z/data", &game.id)?.display()
+        ));
     }
     let saves = match kind {
         Kind::Renpy => " and ~/Library/RenPy",
@@ -325,12 +342,17 @@ mod tests {
         std::fs::create_dir(&game).unwrap();
         // A stand-in for Qwen Code that records where it ran and what it was given.
         let d = dir.path().display();
-        std::fs::write(bin.join("qwen"), format!("#!/bin/sh\npwd > \"{d}/pwd\"\nprintf '%s\\n' \"$@\" > \"{d}/args\"\n")).unwrap();
+        std::fs::write(
+            bin.join("qwen"),
+            format!("#!/bin/sh\npwd > \"{d}/pwd\"\nprintf '%s\\n' \"$@\" > \"{d}/args\"\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(bin.join("qwen"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let script = agent_script(dir.path(), "qwen", &game, "Game: It's \"quoted\"\nLine 2", None).unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         // The shell left open after the agent reads input; no input lets the script finish.
-        let status = Command::new(&script).env("SHELL", "/bin/sh").env("PATH", path).stdin(Stdio::null()).status().unwrap();
+        let status =
+            Command::new(&script).env("SHELL", "/bin/sh").env("PATH", path).stdin(Stdio::null()).status().unwrap();
         assert!(status.success());
         assert!(std::fs::read_to_string(dir.path().join("pwd")).unwrap().trim().ends_with("It's a [Game]"));
         assert_eq!(

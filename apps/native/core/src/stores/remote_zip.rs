@@ -110,7 +110,12 @@ pub fn extract_zip<R: Read + Seek>(
     extracted
 }
 
-fn extract<R: Read + Seek>(archive: R, dest: &Path, select: &dyn Fn(&str) -> Option<String>, cancel: &Cancel) -> Result<()> {
+fn extract<R: Read + Seek>(
+    archive: R,
+    dest: &Path,
+    select: &dyn Fn(&str) -> Option<String>,
+    cancel: &Cancel,
+) -> Result<()> {
     const ESCAPING: &str = "Runtime archive contains conflicting or escaping paths.";
     const ESCAPING_LINK: &str = "Runtime symlink escapes its installation.";
     fs::create_dir_all(dest)?;

@@ -14,6 +14,7 @@ use std::io::Read;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,9 @@ pub struct Sessions {
     pub(crate) preparing: Mutex<HashMap<String, Cancel>>,
     /// A start hook's problem, by game, for the launch record about to be written.
     pub(crate) start_problems: Mutex<HashMap<String, String>>,
+    /// Sessions whose launch record and playtime are not written yet. A session leaves `map` as
+    /// soon as its process exits; quitting waits for this to reach zero.
+    recording: Arc<AtomicUsize>,
 }
 
 impl Sessions {
@@ -46,8 +50,20 @@ impl Sessions {
         self.map.lock().unwrap().keys().cloned().collect()
     }
 
+    /// Ids of games whose launch is still preparing (start hook, runtime downloads).
+    pub fn preparing(&self) -> Vec<String> {
+        self.preparing.lock().unwrap().keys().cloned().collect()
+    }
+
     pub fn is_running(&self, id: &str) -> bool {
         self.map.lock().unwrap().contains_key(id)
+    }
+
+    /// A game runs, prepares to, or has not recorded how it ended yet.
+    pub fn busy(&self) -> bool {
+        self.recording.load(Ordering::SeqCst) > 0
+            || !self.map.lock().unwrap().is_empty()
+            || !self.preparing.lock().unwrap().is_empty()
     }
 
     /// The place a running Windows game started in.
@@ -58,7 +74,10 @@ impl Sessions {
     /// Running games in `place`, other than `except`.
     pub fn others_in(&self, place: &Place, except: &str) -> Vec<String> {
         let map = self.map.lock().unwrap();
-        map.iter().filter(|(id, session)| *id != except && session.place.as_ref() == Some(place)).map(|(id, _)| id.clone()).collect()
+        map.iter()
+            .filter(|(id, session)| *id != except && session.place.as_ref() == Some(place))
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Stops one game: marks it stopped and ends it, or cancels its launch while that is still
@@ -82,7 +101,7 @@ impl Sessions {
         }
     }
 
-    /// Marks every session stopped and signals it, without waiting (quit has ~200 ms).
+    /// Marks every session stopped and signals it, without waiting.
     pub fn stop_all(&self) {
         for cancel in self.preparing.lock().unwrap().values() {
             cancel.cancel();
@@ -126,15 +145,24 @@ pub struct StartOptions {
 struct Tracker {
     store: Arc<Store>,
     map: SessionMap,
+    recording: Arc<AtomicUsize>,
     notifier: Notifier,
 }
 
 impl Tracker {
     fn new(core: &Aperto) -> Self {
-        Tracker { store: Arc::clone(&core.store), map: Arc::clone(&core.sessions.map), notifier: core.notifier.clone() }
+        Tracker {
+            store: Arc::clone(&core.store),
+            map: Arc::clone(&core.sessions.map),
+            recording: Arc::clone(&core.sessions.recording),
+            notifier: core.notifier.clone(),
+        }
     }
 
+    /// Puts the game on the running list until [`Tracker::unregister`], and counts it as
+    /// recording until [`Tracker::finish`] with `hook`.
     fn register(&self, game_id: &str, session: Session) {
+        self.recording.fetch_add(1, Ordering::SeqCst);
         self.map.lock().unwrap().insert(game_id.to_string(), session);
         self.notifier.changed();
     }
@@ -156,7 +184,11 @@ impl Tracker {
             launch.ended_at = Some(model::now_iso());
             launch.outcome = outcome;
             launch.detail = detail;
-            launch.log = [launch.log.as_str(), log.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+            launch.log = [launch.log.as_str(), log.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
             let finished = launch.clone();
             // A first total from the history already includes this launch.
             let total = library.game(&finished.game_id).map(|game| match game.playtime {
@@ -180,11 +212,20 @@ impl Tracker {
                 self.notifier.changed();
             }
         }
+        if hook {
+            self.recording.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
 /// Adds a running launch to the history, led by the start hook's problem if it had one.
-fn record_launch(core: &Aperto, game: &Game, runtime: &str, flags: Vec<String>, sandboxed: bool) -> Result<(String, String)> {
+fn record_launch(
+    core: &Aperto,
+    game: &Game,
+    runtime: &str,
+    flags: Vec<String>,
+    sandboxed: bool,
+) -> Result<(String, String)> {
     let id = uuid::Uuid::new_v4().to_string();
     let started_at = model::now_iso();
     let log = core.sessions.start_problems.lock().unwrap().get(&game.id).cloned().unwrap_or_default();
@@ -350,7 +391,9 @@ pub fn start(core: &Aperto, game: &Game, options: StartOptions) -> Result<()> {
                 let failed = code != Some(0) || signal.is_some();
                 let detail = match signal {
                     Some(signal) => format!("Process ended with {}.", signal_name(signal)),
-                    None => format!("Process exited with code {}.", code.map_or("unknown".into(), |code| code.to_string())),
+                    None => {
+                        format!("Process exited with code {}.", code.map_or("unknown".into(), |code| code.to_string()))
+                    }
                 };
                 (if failed { Outcome::Failed } else { Outcome::Ended }, detail)
             }
@@ -390,8 +433,14 @@ fn processes() -> Vec<String> {
 ///
 /// Steam may first need to start, sign in, or update the game, so the game has three minutes to
 /// appear. A launcher often hands over to the game, so two empty checks in a row mean it closed.
-pub fn follow_steam(core: &Aperto, game: &Game, mut launcher: std::process::Command, options: FollowOptions) -> Result<()> {
-    let mut child = launcher.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
+pub fn follow_steam(
+    core: &Aperto,
+    game: &Game,
+    mut launcher: std::process::Command,
+    options: FollowOptions,
+) -> Result<()> {
+    let mut child =
+        launcher.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
     std::thread::spawn(move || child.wait());
     let FollowOptions { runtime, flags, place, client, matches, stop } = options;
     let (launch_id, started_at) = record_launch(core, game, &runtime, flags, false)?;
@@ -426,7 +475,9 @@ pub fn follow_steam(core: &Aperto, game: &Game, mut launcher: std::process::Comm
         } else {
             (
                 Outcome::Failed,
-                format!("The game did not start within 3 minutes. {client} may need you to sign in or finish an update."),
+                format!(
+                    "The game did not start within 3 minutes. {client} may need you to sign in or finish an update."
+                ),
             )
         };
         tracker.finish(&launch_id, outcome, detail, String::new(), true);
@@ -484,7 +535,11 @@ mod tests {
             program: runtime.clone(),
             args: vec!["--user-data-dir=/x".into(), root.display().to_string()],
             env: vec![],
-            sandbox: sandboxed.then(|| SandboxPaths { run: vec!["/usr/bin".into()], read: vec![], write: vec![root.clone()] }),
+            sandbox: sandboxed.then(|| SandboxPaths {
+                run: vec!["/usr/bin".into()],
+                read: vec![],
+                write: vec![root.clone()],
+            }),
             flags: None,
             place: None,
             exit_code: None,
@@ -522,13 +577,13 @@ mod tests {
     }
 
     #[test]
-    fn stop_ends_the_session_as_stopped() {
+    fn stop_and_quit_end_the_session_as_stopped() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("library.json"), library_with_game(dir.path())).unwrap();
         let core = Aperto::open(&data).unwrap();
-        let options = StartOptions {
+        let options = || StartOptions {
             runtime: "macOS".into(),
             program: "/bin/sleep".into(),
             args: vec!["30".into()],
@@ -539,10 +594,17 @@ mod tests {
             exit_code: None,
             stop: None,
         };
-        start(&core, &core.game(ID).unwrap(), options).unwrap();
+        start(&core, &core.game(ID).unwrap(), options()).unwrap();
         assert!(core.sessions.is_running(ID));
         core.sessions.stop(ID);
         let launch = wait_until_finished(&core);
         assert_eq!((launch.outcome, launch.detail.as_str()), (Outcome::Stopped, "Process ended with SIGTERM."));
+
+        // Quitting returns only once the stopped game's launch is recorded.
+        start(&core, &core.game(ID).unwrap(), options()).unwrap();
+        assert!(core.busy());
+        core.quit();
+        assert!(!core.busy());
+        assert_eq!(latest(&core).outcome, Outcome::Stopped);
     }
 }

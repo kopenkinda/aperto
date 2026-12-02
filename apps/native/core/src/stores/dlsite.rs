@@ -29,13 +29,15 @@ const UNREACHABLE: &str = "DLsite could not be reached. Try again.";
 const GAME_TYPES: [&str; 11] = ["ACN", "QIZ", "ADV", "RPG", "TBL", "DNV", "SLN", "TYP", "STG", "PZL", "ETC"];
 
 /// 7-Zip reads split RAR, self-extracting archives, and split ZIP files that tar cannot.
-const SEVEN_ZIP: [&str; 4] = ["/opt/homebrew/bin/7zz", "/opt/homebrew/bin/7z", "/usr/local/bin/7zz", "/usr/local/bin/7z"];
+const SEVEN_ZIP: [&str; 4] =
+    ["/opt/homebrew/bin/7zz", "/opt/homebrew/bin/7z", "/usr/local/bin/7zz", "/usr/local/bin/7z"];
 
 static WORK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[RVB]J[0-9]{6,8}$").unwrap());
 
 /// Whether these cookies are signed in (the purchases API answers 2xx).
 pub fn signed_in(cookies: &CookieJar) -> bool {
-    session_get(cookies, PURCHASES, Some(Duration::from_secs(20))).is_ok_and(|(response, _)| response.status().is_success())
+    session_get(cookies, PURCHASES, Some(Duration::from_secs(20)))
+        .is_ok_and(|(response, _)| response.status().is_success())
 }
 
 /// Stores the cookies after one last check; the name is always "your DLsite account".
@@ -52,7 +54,9 @@ pub fn finish_sign_in(core: &Aperto, result: SignInResult) -> Result<()> {
 pub fn verify(core: &Aperto) -> Result<AccountState> {
     let Some(jar) = core.accounts.cookies(StoreSite::Dlsite)? else { return Ok(AccountState::SignedOut) };
     Ok(match session_get(&jar, PURCHASES, Some(Duration::from_secs(20))) {
-        Ok((response, _)) if matches!(response.status().as_u16(), 401 | 403) => AccountState::Expired { name: NAME.into() },
+        Ok((response, _)) if matches!(response.status().as_u16(), 401 | 403) => {
+            AccountState::Expired { name: NAME.into() }
+        }
         Ok(_) => AccountState::SignedIn { name: NAME.into() },
         Err(error) => {
             log::warn!("Could not check the DLsite account: {error:#}");
@@ -83,7 +87,8 @@ pub fn purchased_works(json: &str) -> Vec<String> {
 /// product API, eight at a time, sorted by title.
 pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
     let jar = cookies(core)?;
-    let (mut response, _) = session_get(&jar, PURCHASES, Some(Duration::from_secs(30))).map_err(|_| anyhow!(UNREACHABLE))?;
+    let (mut response, _) =
+        session_get(&jar, PURCHASES, Some(Duration::from_secs(30))).map_err(|_| anyhow!(UNREACHABLE))?;
     if matches!(response.status().as_u16(), 401 | 403) {
         core.accounts.expire(StoreSite::Dlsite);
         bail!(SIGNED_OUT);
@@ -123,8 +128,17 @@ fn owned_game(product: &Value) -> Option<OwnedGame> {
     })
 }
 
+/// Whether `work` is a DLsite work number (`RJ…`, `VJ…`, `BJ…`).
+pub(crate) fn is_work(work: &str) -> bool {
+    WORK.is_match(work)
+}
+
 /// One work's details in English where DLsite has them; `None` when not found or unreachable.
-fn product(work: &str) -> Option<Value> {
+/// Also used by metadata linking.
+pub(crate) fn product(work: &str) -> Option<Value> {
+    if !is_work(work) {
+        return None;
+    }
     let url = format!("https://www.dlsite.com/{}/api/=/product.json?workno={work}&locale=en_US", floor(work));
     let mut response = net::agent(Duration::from_secs(20)).get(&url).call().ok()?;
     if !response.status().is_success() {
@@ -146,13 +160,20 @@ fn floor(work: &str) -> &'static str {
 }
 
 /// Downloads a work (one file or numbered parts) into `staging`; returns the files.
-pub fn download(core: &Aperto, game: &OwnedGame, staging: &Path, cancel: &Cancel, on_progress: OnProgress) -> Result<Vec<PathBuf>> {
+pub fn download(
+    core: &Aperto,
+    game: &OwnedGame,
+    staging: &Path,
+    cancel: &Cancel,
+    on_progress: OnProgress,
+) -> Result<Vec<PathBuf>> {
     let jar = cookies(core)?;
     let work = &game.id;
     let base = format!("https://www.dlsite.com/{}/download", floor(work));
     let refused = || anyhow!("DLsite would not send {work}. Check that you are signed in.");
     let mut progress = ByteProgress::new(on_progress);
-    let (mut first, url) = session_get(&jar, &format!("{base}/=/product_id/{work}.html"), None).map_err(|_| refused())?;
+    let (mut first, url) =
+        session_get(&jar, &format!("{base}/=/product_id/{work}.html"), None).map_err(|_| refused())?;
     if matches!(first.status().as_u16(), 401 | 403) {
         core.accounts.expire(StoreSite::Dlsite);
     }
@@ -168,8 +189,11 @@ pub fn download(core: &Aperto, game: &OwnedGame, staging: &Path, cancel: &Cancel
         return Ok(vec![file]);
     }
     drop(first);
-    let page = match session_get(&jar, &format!("{base}/split/=/product_id/{work}.html"), Some(Duration::from_secs(30))) {
-        Ok((mut response, _)) if response.status().is_success() => response.body_mut().read_to_string().unwrap_or_default(),
+    let page = match session_get(&jar, &format!("{base}/split/=/product_id/{work}.html"), Some(Duration::from_secs(30)))
+    {
+        Ok((mut response, _)) if response.status().is_success() => {
+            response.body_mut().read_to_string().unwrap_or_default()
+        }
         _ => String::new(),
     };
     let parts = parts(&page);
@@ -181,8 +205,8 @@ pub fn download(core: &Aperto, game: &OwnedGame, staging: &Path, cancel: &Cancel
     for part in parts {
         cancel.check()?;
         let refused = || anyhow!("DLsite would not send part {part} of {work}.");
-        let (mut response, url) =
-            session_get(&jar, &format!("{base}/=/number/{part}/product_id/{work}.html"), None).map_err(|_| refused())?;
+        let (mut response, url) = session_get(&jar, &format!("{base}/=/number/{part}/product_id/{work}.html"), None)
+            .map_err(|_| refused())?;
         if !response.status().is_success() {
             return Err(refused());
         }
@@ -272,7 +296,8 @@ fn save_named(
 }
 
 fn file_name(disposition: &str, url: &str, fallback: &str) -> String {
-    static ENCODED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)filename\*=UTF-8''([^;]+)").unwrap());
+    static ENCODED: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)filename\*=UTF-8''([^;]+)").unwrap());
     static PLAIN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?i)filename="?([^";]+)"?"#).unwrap());
     let name = if let Some(encoded) = ENCODED.captures(disposition) {
         percent_encoding::percent_decode_str(&encoded[1]).decode_utf8_lossy().into_owned()
@@ -300,19 +325,31 @@ mod tests {
     #[test]
     fn reads_work_numbers_from_the_purchase_list_in_either_shape() {
         assert_eq!(
-            purchased_works(r#"[{"workno":"RJ01000001"},{"workno":"VJ012345"},{"workno":"x"},{"workno":"RJ01000001"}]"#),
+            purchased_works(
+                r#"[{"workno":"RJ01000001"},{"workno":"VJ012345"},{"workno":"x"},{"workno":"RJ01000001"}]"#
+            ),
             ["RJ01000001", "VJ012345"]
         );
-        assert_eq!(purchased_works(r#"{"works":[{"workno":"RJ01000001"},"RJ01000002"]}"#), ["RJ01000001", "RJ01000002"]);
+        assert_eq!(
+            purchased_works(r#"{"works":[{"workno":"RJ01000001"},"RJ01000002"]}"#),
+            ["RJ01000001", "RJ01000002"]
+        );
         assert_eq!(purchased_works(r#"{"sales":["BJ123456"]}"#), ["BJ123456"]);
         assert!(purchased_works("null").is_empty());
     }
 
     #[test]
     fn names_downloads_from_the_server_and_fetches_split_parts_in_order() {
-        assert_eq!(file_name(r#"attachment; filename="RJ01000001.zip""#, "https://dl.dlsite.com/x", "f"), "RJ01000001.zip");
         assert_eq!(
-            file_name("attachment; filename*=UTF-8''%E3%82%B2%E3%83%BC%E3%83%A0.part1.rar", "https://dl.dlsite.com/x", "f"),
+            file_name(r#"attachment; filename="RJ01000001.zip""#, "https://dl.dlsite.com/x", "f"),
+            "RJ01000001.zip"
+        );
+        assert_eq!(
+            file_name(
+                "attachment; filename*=UTF-8''%E3%82%B2%E3%83%BC%E3%83%A0.part1.rar",
+                "https://dl.dlsite.com/x",
+                "f"
+            ),
             "ゲーム.part1.rar"
         );
         assert_eq!(file_name("", "https://dl.dlsite.com/get/RJ01000001.zip", "f"), "RJ01000001.zip");
@@ -333,7 +370,8 @@ mod tests {
         std::fs::write(source.join("Game.exe"), "x".repeat(4096)).unwrap();
         let parts = dir.path().join("parts");
         std::fs::create_dir(&parts).unwrap();
-        let made = Command::new(tool).args(["a", "-v2k", "-mx0"]).arg(parts.join("game.7z")).arg(&source).output().unwrap();
+        let made =
+            Command::new(tool).args(["a", "-v2k", "-mx0"]).arg(parts.join("game.7z")).arg(&source).output().unwrap();
         assert!(made.status.success());
         let mut files: Vec<PathBuf> = std::fs::read_dir(&parts).unwrap().map(|entry| entry.unwrap().path()).collect();
         files.sort();
