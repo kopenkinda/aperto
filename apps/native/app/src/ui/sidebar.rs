@@ -7,7 +7,7 @@
 use super::game_page::{DeleteMode, GamePage, playable};
 use super::{common, downloads};
 use crate::state::AppState;
-use crate::theme::{palette, tokens};
+use crate::theme::{Type as _, palette, tokens};
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::launch::Via;
@@ -22,7 +22,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, VirtualListScrollHandle, v_virtual_list};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -71,6 +71,37 @@ impl Row {
     }
 }
 
+/// Everything the rows and the folder-size key are built from. The library changes only with
+/// the store's revision; running, missing and archives change without it. The selection is
+/// left out, so clicking a row does not rebuild the list.
+#[derive(PartialEq)]
+struct RowsKey {
+    loaded: bool,
+    revision: u64,
+    running: Vec<String>,
+    missing: Vec<String>,
+    archives: Vec<PathBuf>,
+    search: String,
+    filters: Filters,
+    sort: Sort,
+}
+
+impl RowsKey {
+    fn of(state: &AppState) -> Self {
+        let snapshot = &state.snapshot;
+        Self {
+            loaded: state.loaded,
+            revision: snapshot.revision,
+            running: snapshot.running.clone(),
+            missing: snapshot.missing.clone(),
+            archives: snapshot.archives.iter().map(|entry| entry.path.clone()).collect(),
+            search: state.search.clone(),
+            filters: state.filters.clone(),
+            sort: state.sort,
+        }
+    }
+}
+
 pub struct Sidebar {
     pub state: Entity<AppState>,
     page: WeakEntity<GamePage>,
@@ -79,6 +110,7 @@ pub struct Sidebar {
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
     rows: Rc<Vec<Row>>,
+    rows_key: Option<RowsKey>,
     sizes: Rc<Vec<Size<Pixels>>>,
     /// Games listed after search and filters.
     listed: usize,
@@ -122,6 +154,7 @@ impl Sidebar {
             focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
             rows: Rc::default(),
+            rows_key: None,
             sizes: Rc::default(),
             listed: 0,
             busy: false,
@@ -135,12 +168,23 @@ impl Sidebar {
         this
     }
 
-    /// Rebuilds the rows after any change to the snapshot, search, filters or sort (not per frame).
+    /// Rebuilds the rows after a change to the snapshot, search, filters or sort (not per frame,
+    /// and not when only the selection changed).
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let (rows, listed) = rows(state);
         // The search also changes from the game page (a tag click clears it).
         let search = state.search.clone();
+        if self.search.read(cx).value() != search {
+            self.search.update(cx, |input, cx| input.set_value(search, window, cx));
+        }
+        let state = self.state.read(cx);
+        let key = RowsKey::of(state);
+        if self.rows_key.as_ref() == Some(&key) {
+            cx.notify();
+            return;
+        }
+        self.rows_key = Some(key);
+        let (rows, listed) = rows(state);
         // Folders that are gone take no space, and there is nothing to measure without any.
         let missing: std::collections::HashSet<&str> = state.snapshot.missing.iter().map(String::as_str).collect();
         let mut folders: Vec<&str> = state
@@ -157,9 +201,6 @@ impl Sidebar {
         self.sizes = Rc::new(rows.iter().map(|row| size(px(240.), row.height())).collect());
         self.rows = Rc::new(rows);
         self.listed = listed;
-        if self.search.read(cx).value() != search {
-            self.search.update(cx, |input, cx| input.set_value(search, window, cx));
-        }
         if key != self.size_key {
             self.size_key = key;
             self.measure_library(cx);
@@ -489,6 +530,7 @@ impl Sidebar {
             .child(
                 Popover::new("tag-filter")
                     .anchor(Anchor::TopLeft)
+                    .p(POPOVER_PADDING)
                     .trigger(
                         Button::new("tag-filter-trigger")
                             .icon(Hugeicon::Tag01)
@@ -519,6 +561,7 @@ impl Sidebar {
             .child(
                 Popover::new("sort-filter")
                     .anchor(Anchor::TopLeft)
+                    .p(POPOVER_PADDING)
                     .trigger(
                         Button::new("sort-filter-trigger")
                             .icon(Hugeicon::FilterHorizontal)
@@ -566,9 +609,9 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_xs()
+                    .type_xs()
                     .text_color(theme.muted_foreground)
-                    .child(common::aperto_mark(16.).text_color(theme.muted_foreground))
+                    .child(mark(16.).text_color(theme.muted_foreground))
                     .child(
                         div()
                             .flex()
@@ -598,35 +641,20 @@ impl Sidebar {
                     .flex()
                     .when(has_folder, |this| {
                         this.child(
-                            Button::new("scan")
-                                .ghost()
-                                .small()
-                                .icon(Hugeicon::Refresh)
+                            footer_button("scan", Hugeicon::Refresh, "Scan games folder", scanning)
                                 .loading(scanning)
                                 .disabled(scanning)
-                                .accessibility_label("Scan games folder")
-                                .tooltip("Scan games folder")
                                 .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
                         )
                     })
                     .child(downloads)
                     .child(
-                        Button::new("add-games")
-                            .ghost()
-                            .small()
-                            .icon(Hugeicon::PlusSign)
+                        footer_button("add-games", Hugeicon::PlusSign, "Add games", false)
                             .disabled(self.busy)
-                            .accessibility_label("Add games")
-                            .tooltip("Add games")
                             .on_click(|_, window, cx| super::add_games::open(None, window, cx)),
                     )
                     .child(
-                        Button::new("settings")
-                            .ghost()
-                            .small()
-                            .icon(Hugeicon::Settings02)
-                            .accessibility_label("Settings")
-                            .tooltip("Settings")
+                        footer_button("settings", Hugeicon::Settings02, "Settings", false)
                             .on_click(|_, _, cx| crate::window::open_settings(None, cx)),
                     ),
             )
@@ -761,7 +789,12 @@ fn row_tile(game: &model::Game, data_dir: Option<&Path>, cx: &App) -> Div {
         .justify_center();
     match common::image_file(game, model::Slot::Icon, data_dir) {
         Some(file) => {
-            tile.child(img(common::thumbnail(&file, game.image(model::Slot::Icon).unwrap_or_default(), 48)).size_full())
+            // GPUI does not clip an image to its parent's corners, so it takes them itself.
+            tile.child(
+                img(common::thumbnail(&file, game.image(model::Slot::Icon).unwrap_or_default(), 48))
+                    .size_full()
+                    .rounded(px(4.)),
+            )
         }
         None => tile
             .text_size(px(10.))
@@ -769,6 +802,27 @@ fn row_tile(game: &model::Game, data_dir: Option<&Path>, cx: &App) -> Div {
             .text_color(theme.muted_foreground)
             .child(first_letter(&game.name)),
     }
+}
+
+/// A footer button: Electron's ghost `icon-sm`, 28 square with a 16px icon (the shared small
+/// button draws `sm`'s 14px one). The icon is a child so it keeps its size; while `loading`
+/// the kit's spinner takes its place.
+fn footer_button(id: &'static str, icon: Hugeicon, label: &'static str, loading: bool) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .w(px(28.))
+        .px_0()
+        .when(!loading, |button| button.child(common::icon(icon, 16.)))
+        .accessibility_label(label)
+        .tooltip(label)
+}
+
+/// The app glyph in a `size` box, as Electron's `size-4` svg draws it: GPUI scales an svg to its
+/// box's width, so the 500x680 glyph gets a narrower box to stay `size` tall.
+fn mark(size: f32) -> Icon {
+    let width = size * 500. / 680.;
+    common::aperto_mark(size).w(px(width)).mx(px((size - width) / 2.))
 }
 
 pub fn first_letter(name: &str) -> String {
@@ -840,54 +894,60 @@ fn game_menu(
     let terminal = !snapshot.terminals.is_empty();
     let agents = model::shown_agents(&snapshot.agents, &snapshot.library);
     let root = PathBuf::from(&game.root);
+    let foreground = cx.theme().popover_foreground;
+    let item = |label: &'static str, icon: Icon, disabled: bool| menu_item(label, icon, None, disabled, foreground);
 
     let mut menu = menu
         .min_w(px(224.))
         .item(
-            PopupMenuItem::new(if active {
-                "Stop"
-            } else if steam {
-                "Play via Steam"
-            } else {
-                "Play"
-            })
-            .icon(if active { Hugeicon::Stop } else { Hugeicon::Play })
-            .disabled(!active && !playable)
+            item(
+                if active {
+                    "Stop"
+                } else if steam {
+                    "Play via Steam"
+                } else {
+                    "Play"
+                },
+                common::icon(if active { Hugeicon::Stop } else { Hugeicon::Play }, 16.),
+                !active && !playable,
+            )
             .on_click(menu_action(sidebar, id, |this, id, _, cx| this.toggle(id, Via::Steam, cx))),
         )
         .when(steam && !active, |menu| {
-            menu.item(
-                PopupMenuItem::new("Play via Aperto")
-                    .icon(common::aperto_mark(16.))
-                    .disabled(!playable)
-                    .on_click(menu_action(sidebar, id, |this, id, _, cx| this.toggle(id, Via::Aperto, cx))),
-            )
+            menu.item(item("Play via Aperto", mark(16.), !playable).on_click(menu_action(
+                sidebar,
+                id,
+                |this, id, _, cx| this.toggle(id, Via::Aperto, cx),
+            )))
         })
         .separator()
         .item(
-            PopupMenuItem::new(if favorite { "Remove from Favorites" } else { "Add to Favorites" })
-                .icon(Hugeicon::Star)
-                .on_click(menu_action(sidebar, id, move |this, id, _, cx| {
-                    this.act(cx, move |core| aperto_core::settings::set_favorite(core, &id, !favorite))
-                })),
+            item(
+                if favorite { "Remove from Favorites" } else { "Add to Favorites" },
+                common::icon(Hugeicon::Star, 16.),
+                false,
+            )
+            .on_click(menu_action(sidebar, id, move |this, id, _, cx| {
+                this.act(cx, move |core| aperto_core::settings::set_favorite(core, &id, !favorite))
+            })),
         )
         .item(
-            PopupMenuItem::new("Show in Finder")
-                .icon(Hugeicon::FolderOpen)
+            item("Show in Finder", common::icon(Hugeicon::FolderOpen, 16.), false)
                 .on_click(move |_, _, cx| cx.reveal_path(&root)),
         )
         .when(terminal, |menu| {
-            menu.item(PopupMenuItem::new("Open in Terminal").icon(Hugeicon::ComputerTerminal01).on_click(menu_action(
-                sidebar,
-                id,
-                |this, id, _, cx| this.act(cx, move |core| aperto_core::launch::terminals::open_terminal(core, &id)),
-            )))
+            menu.item(item("Open in Terminal", common::icon(Hugeicon::ComputerTerminal01, 16.), false).on_click(
+                menu_action(sidebar, id, |this, id, _, cx| {
+                    this.act(cx, move |core| aperto_core::launch::terminals::open_terminal(core, &id))
+                }),
+            ))
         });
     if !agents.is_empty() {
         let sidebar = sidebar.clone();
         let id = id.to_string();
+        // The submenu row's label is text only, so the icon carries the label's 4px of extra gap.
         menu = menu.submenu_with_icon(
-            Some(Hugeicon::AiProgramming.into()),
+            Some(menu_icon(common::icon(Hugeicon::AiProgramming, 16.)).mr_1()),
             "Open coding agent",
             window,
             cx,
@@ -898,7 +958,13 @@ fn game_menu(
                     let row = agent.id.clone();
                     menu = menu.item(
                         PopupMenuItem::element(move |_, _| {
-                            div().flex().items_center().gap_2().child(common::agent_logo(&row, 16.)).child(name.clone())
+                            div()
+                                .h(MENU_ROW)
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(common::agent_logo(&row, 16.))
+                                .child(name.clone())
                         })
                         .accessibility_label(agent.name.clone())
                         .on_click(move |_, _, cx| {
@@ -918,7 +984,7 @@ fn game_menu(
         );
     }
     menu.separator()
-        .item(PopupMenuItem::new("Create Shortcut").icon(Hugeicon::DashboardSquareAdd).on_click(menu_action(
+        .item(item("Create Shortcut", common::icon(Hugeicon::DashboardSquareAdd, 16.), false).on_click(menu_action(
             sidebar,
             id,
             |this, id, _, cx| {
@@ -929,23 +995,54 @@ fn game_menu(
                 )
             },
         )))
-        .item(PopupMenuItem::new("Copy Link").icon(Hugeicon::Link01).on_click({
+        .item(item("Copy Link", common::icon(Hugeicon::Link01, 16.), false).on_click({
             let link = aperto_core::launch::shortcuts::play_link(id);
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
         }))
         .separator()
-        .item(PopupMenuItem::new("Remove from Library…").icon(Hugeicon::Cancel01).disabled(active).on_click(
-            menu_action(sidebar, id, |this, id, window, cx| this.request_delete(id, DeleteMode::Remove, window, cx)),
-        ))
+        .item(item("Remove from Library…", common::icon(Hugeicon::Cancel01, 16.), active).on_click(menu_action(
+            sidebar,
+            id,
+            |this, id, window, cx| this.request_delete(id, DeleteMode::Remove, window, cx),
+        )))
         .item(
-            PopupMenuItem::new(if steam { "Uninstall in Steam…" } else { "Delete from Disk…" })
-                .icon(Hugeicon::Delete02)
-                .danger()
-                .disabled(active)
-                .on_click(menu_action(sidebar, id, |this, id, window, cx| {
-                    this.request_delete(id, DeleteMode::Trash, window, cx)
-                })),
+            menu_item(
+                if steam { "Uninstall in Steam…" } else { "Delete from Disk…" },
+                common::icon(Hugeicon::Delete02, 16.),
+                Some(tokens::destructive()),
+                active,
+                foreground,
+            )
+            .on_click(menu_action(sidebar, id, |this, id, window, cx| {
+                this.request_delete(id, DeleteMode::Trash, window, cx)
+            })),
         )
+}
+
+/// Electron's popover padding (`p-2.5`; the kit's is 12) and the filter popovers' `w-64`.
+const POPOVER_PADDING: Pixels = px(10.);
+const POPOVER_WIDTH: Pixels = px(256.);
+
+/// A context-menu row's height: Electron's rows are 32 apart (py 6 around 20px lines), and the
+/// kit adds 2px between items.
+const MENU_ROW: Pixels = px(30.);
+
+/// A context-menu icon, 16px; its margins make the row [`MENU_ROW`] tall.
+fn menu_icon(icon: Icon) -> Icon {
+    icon.my((MENU_ROW - px(16.)) / 2.)
+}
+
+/// One context-menu row as Electron draws it: 16px icon, 8px to the label, 50% when disabled,
+/// in `tone` (`--destructive`) or `foreground`. Drawn here rather than by the kit's item, whose
+/// height is fixed and whose danger color is the 20% button tint.
+fn menu_item(label: &'static str, icon: Icon, tone: Option<Hsla>, disabled: bool, foreground: Hsla) -> PopupMenuItem {
+    let color = tone.unwrap_or(foreground);
+    let color = if disabled { color.opacity(0.5) } else { color };
+    // The kit's icon slot is 4px from the label; Electron's gap is 8.
+    PopupMenuItem::element(move |_, _| div().pl_1().text_color(color).child(label))
+        .icon(menu_icon(icon).text_color(color))
+        .accessibility_label(label)
+        .disabled(disabled)
 }
 
 /// A menu item's click handler that runs `work` on the sidebar for the game `id`.
@@ -1000,7 +1097,8 @@ fn active_filters(filters: &Filters) -> Vec<FilterChip> {
     chips
 }
 
-/// The 16px box of a filter row: empty, ticked (primary), or minus (destructive).
+/// A tag row's 16px state box (a bordered span in Electron): empty, ticked (primary), or minus
+/// (destructive).
 fn state_box(state: Option<bool>, cx: &App) -> Div {
     let theme = cx.theme();
     let base = div().size_4().flex_shrink_0().rounded(px(4.)).border_1().flex().items_center().justify_center();
@@ -1013,7 +1111,20 @@ fn state_box(state: Option<bool>, cx: &App) -> Div {
             .bg(tokens::destructive())
             .border_color(tokens::destructive())
             .child(common::icon(Hugeicon::MinusSign, 12.).text_color(theme.foreground)),
-        None => base.border_color(tokens::input()).bg(tokens::input().opacity(0.3)),
+        None => base.border_color(theme.border),
+    }
+}
+
+/// Electron's `Checkbox`: 16px, `input` border on `input/30`; checked is primary with a 14px tick.
+fn checkbox(checked: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let base = div().size_4().flex_shrink_0().rounded(px(4.)).border_1().flex().items_center().justify_center();
+    if checked {
+        base.bg(theme.primary)
+            .border_color(theme.primary)
+            .child(common::icon(Hugeicon::Tick02, 14.).text_color(theme.primary_foreground))
+    } else {
+        base.border_color(tokens::input()).bg(tokens::input().opacity(0.3))
     }
 }
 
@@ -1073,7 +1184,7 @@ fn tag_filter_content(sidebar: &Entity<Sidebar>, query: &Entity<InputState>, cx:
                         .when(state == Some(false), |this| this.text_color(theme.muted_foreground).line_through())
                         .child(tag.clone()),
                 )
-                .child(div().text_xs().text_color(theme.muted_foreground).child(uses.to_string()))
+                .child(div().type_xs().text_color(theme.muted_foreground).child(uses.to_string()))
                 .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                 .on_click(move |_, _, cx| {
                     let tag = tag_name.clone();
@@ -1085,14 +1196,14 @@ fn tag_filter_content(sidebar: &Entity<Sidebar>, query: &Entity<InputState>, cx:
     let empty = if tags.is_empty() { "No tags yet. Add them on a game's page." } else { "No tags match." };
     let weak = sidebar.downgrade();
     div()
-        .w(px(256.))
+        .w(POPOVER_WIDTH - POPOVER_PADDING * 2.)
         .flex()
         .flex_col()
         .gap_2()
         .child(Input::new(query).prefix(common::icon(Hugeicon::Search01, 16.).text_color(theme.muted_foreground)))
         .child(
             div()
-                .text_xs()
+                .type_xs()
                 .text_color(theme.muted_foreground)
                 .child("Click once to show only games with a tag, again to hide them."),
         )
@@ -1103,7 +1214,7 @@ fn tag_filter_content(sidebar: &Entity<Sidebar>, query: &Entity<InputState>, cx:
                 .overflow_y_scroll()
                 .mx(px(-4.))
                 .when(rows.is_empty(), |this| {
-                    this.child(div().px_1().py_1().text_xs().text_color(theme.muted_foreground).child(empty))
+                    this.child(div().px_1().py_1().type_xs().text_color(theme.muted_foreground).child(empty))
                 })
                 .children(rows),
         )
@@ -1144,7 +1255,7 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(title))
+            .child(div().type_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(title))
     };
     let row = |id: (&'static str, usize)| {
         div()
@@ -1173,7 +1284,7 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
                         .flex()
                         .items_center()
                         .gap(px(2.))
-                        .text_xs()
+                        .type_xs()
                         .text_color(theme.muted_foreground)
                         .child(if sort.reversed { backward } else { forward })
                         .child(common::icon(Hugeicon::ArrowUpDown, 12.)),
@@ -1189,7 +1300,7 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
     let kinds = Kind::FILTER_ORDER.into_iter().enumerate().map(|(index, kind)| {
         let weak = sidebar.downgrade();
         row(("kind-filter", index))
-            .child(state_box(filters.kinds.contains(&kind).then_some(true), cx))
+            .child(checkbox(filters.kinds.contains(&kind), cx))
             .child(div().flex_1().min_w_0().truncate().child(kind.label()))
             .on_click(move |_, _, cx| {
                 weak.update(cx, |this, cx| this.change_filters(cx, |filters| toggle(&mut filters.kinds, kind))).ok();
@@ -1198,7 +1309,7 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
     let statuses = Status::ALL.into_iter().enumerate().map(|(index, status)| {
         let weak = sidebar.downgrade();
         row(("status-filter", index))
-            .child(state_box(filters.statuses.contains(&status).then_some(true), cx))
+            .child(checkbox(filters.statuses.contains(&status), cx))
             .child(div().flex_1().min_w_0().truncate().child(status.label()))
             .on_click(move |_, _, cx| {
                 weak.update(cx, |this, cx| this.change_filters(cx, |filters| toggle(&mut filters.statuses, status)))
@@ -1207,7 +1318,7 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
     });
     let weak = sidebar.downgrade();
     div()
-        .w(px(256.))
+        .w(POPOVER_WIDTH - POPOVER_PADDING * 2.)
         .flex()
         .flex_col()
         .gap_3()
