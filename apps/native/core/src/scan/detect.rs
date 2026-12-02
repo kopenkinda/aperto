@@ -155,18 +155,26 @@ pub(super) fn title(manifest: &Map<String, Value>, root: &Path, folder: &Path) -
     name.unwrap_or_default()
 }
 
-/// Gives a manifest without a `name` one (slug of the game name), keeping the file's bytes
-/// otherwise. Called at NW.js launch.
-pub fn name_manifest(root: &Path, game_name: &str) -> Result<()> {
-    static EMPTY_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"("name"\s*:\s*)"""#).unwrap());
+/// The `name` Aperto gives a manifest without one: the slug of the title the game has without it.
+/// It depends only on the game's files, so a scan can tell it from a shipped name.
+pub(super) fn launch_name(manifest: &Map<String, Value>, root: &Path, folder: &Path) -> String {
     static NOT_SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new("[^a-z0-9]+").unwrap());
+    let mut unnamed = manifest.clone();
+    unnamed.remove("name");
+    let slug = NOT_SLUG.replace_all(&title(&unnamed, root, folder).to_lowercase(), "-").trim_matches('-').to_string();
+    if slug.is_empty() { "game".to_string() } else { slug }
+}
+
+/// Gives a manifest without a `name` one ([`launch_name`]), keeping the file's bytes otherwise.
+/// Called at NW.js launch.
+pub fn name_manifest(folder: &Path, root: &Path) -> Result<()> {
+    static EMPTY_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"("name"\s*:\s*)"""#).unwrap());
     let file = root.join("package.json");
     let mut manifest = read_object(&file)?;
     if manifest.get("name").and_then(Value::as_str).is_some_and(|name| !name.trim().is_empty()) {
         return Ok(());
     }
-    let slug = NOT_SLUG.replace_all(&game_name.to_lowercase(), "-").trim_matches('-').to_string();
-    let slug = if slug.is_empty() { "game".to_string() } else { slug };
+    let slug = launch_name(&manifest, root, folder);
     // Filling in the empty value keeps the file as it was; a nested "name" could match first, so
     // the result is checked and the whole file rewritten otherwise.
     let text = fs::read_to_string(&file)?;
@@ -378,15 +386,15 @@ mod tests {
         fs::write(&manifest, original).unwrap();
         let game = inspect_folder(&folder).game.unwrap();
         assert_eq!(game.root, fs::canonicalize(&folder).unwrap());
-        name_manifest(&game.root, "The Quiet Valley: Part 2").unwrap();
+        name_manifest(&folder, &game.root).unwrap();
         assert_eq!(
             fs::read_to_string(&manifest).unwrap(),
-            original.replacen("\"name\": \"\"", "\"name\": \"the-quiet-valley-part-2\"", 1)
+            original.replacen("\"name\": \"\"", "\"name\": \"the-quiet-valley\"", 1)
         );
-        fs::write(&manifest, r#"{"main":"www/index.html"}"#).unwrap();
-        name_manifest(&game.root, "!!!").unwrap();
+        fs::write(&manifest, r#"{"main":"www/index.html","window":{"title":"!!!"}}"#).unwrap();
+        name_manifest(&folder, &game.root).unwrap();
         let written: Value = serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
-        assert_eq!(written, serde_json::json!({"main": "www/index.html", "name": "game"}));
+        assert_eq!(written, serde_json::json!({"main": "www/index.html", "window": {"title": "!!!"}, "name": "game"}));
     }
 
     #[test]

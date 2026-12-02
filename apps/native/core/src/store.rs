@@ -238,11 +238,7 @@ impl Store {
         const UNREADABLE: &str =
             "library.json was changed outside Aperto and cannot be read. Fix or undo that change, then try again.";
         let mut inner = self.lock();
-        let on_disk = match fs::read_to_string(&self.file) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => bail!(UNREADABLE),
-        };
+        let Ok(on_disk) = read_if_present(&self.file) else { bail!(UNREADABLE) };
         if let Some(text) = &on_disk
             && inner.written.as_deref() != Some(text)
             && !adopt(&mut inner, text)
@@ -251,24 +247,32 @@ impl Store {
         }
         let mut next = inner.library.clone();
         let value = change(&mut next)?;
-        // Removed only once the write succeeded: until then the current library still shows them.
-        let unused = self.store_images(&inner.library, &mut next);
-        atomic_write(&self.previous_file(), model::encode_compact(&inner.library).as_bytes(), 0o600, None)?;
+        // Both take effect only once the write succeeded: until then the current library still
+        // shows the files they would replace or remove.
+        let (unused, pending) = self.store_images(&inner.library, &mut next);
         let text = model::encode(&next);
         let unchanged = || {
-            if fs::read_to_string(&self.file).ok() != on_disk {
+            if !matches!(read_if_present(&self.file), Ok(text) if text == on_disk) {
                 bail!("library.json was changed outside Aperto while saving. Try again.");
             }
             Ok(())
         };
-        atomic_write(&self.file, text.as_bytes(), 0o600, Some(&unchanged))?;
+        let written =
+            atomic_write(&self.previous_file(), model::encode_compact(&inner.library).as_bytes(), 0o600, None)
+                .and_then(|()| atomic_write(&self.file, text.as_bytes(), 0o600, Some(&unchanged)));
+        for (temporary, file) in pending {
+            if written.is_err() || fs::rename(&temporary, &file).is_err() {
+                let _ = fs::remove_file(temporary);
+            }
+        }
+        written?;
         inner.written = Some(text);
         inner.library = next;
         inner.revision += 1;
-        drop(inner);
         for file in unused {
             let _ = fs::remove_file(file);
         }
+        drop(inner);
         self.notifier.changed();
         Ok(value)
     }
@@ -323,10 +327,12 @@ impl Store {
     }
 
     /// Writes the next library's inline images to files and copies those of a game whose folder
-    /// changed; returns the files of `previous` that `next` no longer uses. An image that cannot be
-    /// written, as on a read-only drive, stays inline.
-    fn store_images(&self, previous: &Library, next: &mut Library) -> Vec<PathBuf> {
-        let mut unused = Vec::new();
+    /// changed; returns the files of `previous` that `next` no longer uses, and the new display
+    /// files as `(temporary, file)`: written beside their place, since a replacement usually has
+    /// the same path as the file the current library shows. An image that cannot be written, as
+    /// on a read-only drive, stays inline.
+    fn store_images(&self, previous: &Library, next: &mut Library) -> (Vec<PathBuf>, Vec<(PathBuf, PathBuf)>) {
+        let (mut unused, mut pending) = (Vec::new(), Vec::new());
         for game in &mut next.games {
             let old = previous.game(&game.id);
             for slot in Slot::ALL {
@@ -344,12 +350,15 @@ impl Store {
                     let ext = if kind == "jpeg" { "jpg" } else { kind.as_str() };
                     let address = image_address(&game.id, slot, ext, &data);
                     let Some(file) = image_file(&address, game, &self.dir) else { continue };
-                    if atomic_write(&file, &data, 0o644, None).is_err() {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    let temporary = file.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
+                    if atomic_write(&temporary, &data, 0o644, None).is_err() {
                         continue;
                     }
                     if let Some(from) = from.filter(|from| *from != file) {
                         unused.push(from);
                     }
+                    pending.push((temporary, file));
                     game.set_image(slot, Some(address));
                 } else if let Some(from) = from {
                     let to = image.as_deref().and_then(|image| image_file(image, game, &self.dir));
@@ -369,7 +378,16 @@ impl Store {
                 }
             }
         }
-        unused
+        (unused, pending)
+    }
+}
+
+/// A file's text; `None` when there is no file.
+fn read_if_present(file: &Path) -> std::io::Result<Option<String>> {
+    match fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -548,15 +566,17 @@ mod tests {
             })
             .unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"other");
-        // A save an outside edit fails keeps the file the library still shows.
+        // A save an outside edit fails keeps the file the library still shows, even when the
+        // replacement has the same path.
         let library_file = store.file().to_path_buf();
         let failed = store.update(|library| {
-            library.games[0].artwork = None;
+            library.games[0].artwork = Some(inline_image(b"rejected", "png"));
             fs::write(&library_file, fs::read_to_string(&library_file)? + "\n")?;
             Ok(())
         });
         assert!(failed.is_err());
-        assert!(file.exists());
+        assert_eq!(fs::read(&file).unwrap(), b"other");
+        assert_eq!(fs::read_dir(folder.join(".aperto")).unwrap().count(), 1, "no temporary file left");
         store
             .update(|library| {
                 library.games[0].artwork = None;

@@ -508,11 +508,14 @@ pub fn fingerprint(candidate: &Candidate) -> String {
         // MV/MZ editors rewrite `System.json` on every save, so separate releases differ even when
         // their folders carry no version.
         let root = &candidate.root;
-        // Without `name`, also as the title, which Aperto fills in when it is empty
-        // (detect::name_manifest).
+        // A blank `name` and the one Aperto writes in its place at launch (detect::name_manifest)
+        // count as none; a shipped name is part of the game.
         let mut manifest: serde_json::Map<String, serde_json::Value> =
             serde_json::from_slice(&fs::read(root.join("package.json")).unwrap_or_default()).unwrap_or_default();
-        manifest.remove("name");
+        let shipped = manifest.get("name").and_then(|name| name.as_str()).filter(|name| !name.trim().is_empty());
+        if shipped.is_none_or(|name| name == detect::launch_name(&manifest, root, &candidate.folder)) {
+            manifest.remove("name");
+        }
         serde_json::json!([
             plain(&detect::title(&manifest, root, &candidate.folder)),
             last(root, 4),
@@ -594,16 +597,34 @@ pub(crate) mod tests {
         write_game(&game, serde_json::json!({"gameTitle": "Moon Road"}));
         fs::write(game.join("package.json"), r#"{"name":"","main":"index.html"}"#).unwrap();
         let before = fingerprint(&detect_game(&game).unwrap());
-        detect::name_manifest(&game, "Moon Road v1.0.2").unwrap();
+        detect::name_manifest(&game, &game).unwrap();
         assert_eq!(fingerprint(&detect_game(&game).unwrap()), before);
 
-        // Titled only by its folder, and renamed in Aperto: the name written is not its title.
+        // Titled only by its folder.
         let game = base.join("Starfall");
         write_game(&game, serde_json::json!({}));
         fs::write(game.join("package.json"), r#"{"main":"index.html"}"#).unwrap();
         let before = fingerprint(&detect_game(&game).unwrap());
-        detect::name_manifest(&game, "Night Sky").unwrap();
+        detect::name_manifest(&game, &game).unwrap();
         assert_eq!(fingerprint(&detect_game(&game).unwrap()), before);
+    }
+
+    #[test]
+    fn games_that_differ_only_in_their_shipped_names_are_not_copies() {
+        let (_dir, _core, base) = open();
+        // Placeholder names, so both are titled by their folder.
+        let prints: Vec<String> = ["rmmv", "rmmz"]
+            .iter()
+            .map(|name| {
+                let game = base.join(name).join("Starfall");
+                fs::create_dir_all(&game).unwrap();
+                fs::write(game.join("index.html"), "<!doctype html>").unwrap();
+                let manifest = serde_json::json!({"name": name, "main": "index.html"});
+                fs::write(game.join("package.json"), manifest.to_string()).unwrap();
+                fingerprint(&detect_game(&game).unwrap())
+            })
+            .collect();
+        assert_ne!(prints[0], prints[1]);
     }
 
     #[test]

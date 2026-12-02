@@ -12,7 +12,7 @@ use super::names::{readable_name, versioned_name};
 use super::within;
 use crate::Aperto;
 use crate::error::{Cancelled, Context, Result, anyhow, bail};
-use crate::model::{Kind, compare_text};
+use crate::model::compare_text;
 use crate::store::home;
 use crate::task::{Cancel, OnProgress, Progress};
 use regex::Regex;
@@ -134,7 +134,6 @@ fn unarchive_locked(
     let (folder_text, archive_text) = (folder.to_string_lossy(), archive.to_string_lossy());
     let name = archive.file_name().unwrap_or_default().to_string_lossy();
     let copy = report.iter().flat_map(|report| &report.duplicates).find(|copy| within(&copy.folder, &folder_text));
-    let mut copied = false;
     // The archive's entry is hidden once a game records it as its source.
     let recorded = core.store.update(|library| {
         let games: Vec<_> = library.games.iter_mut().filter(|game| within(&game.folder, &folder_text)).collect();
@@ -147,40 +146,15 @@ fn unarchive_locked(
         let Some(copy) = copy else {
             bail!("{name} was unarchived to {folder_text}, but Aperto found no game it can run in it.")
         };
-        let original = library
-            .game_mut(&copy.id)
-            .filter(|game| !game.removed)
-            .ok_or_else(|| anyhow!("{name} holds a copy of {}, which you removed from your library.", copy.of))?;
-        // Only NW.js and Mac fingerprints hash game data; for the other kinds a newer release can
-        // look like a copy, so it is kept and reported rather than deleted.
-        if !matches!(original.kind(), Kind::Nwjs | Kind::Mac) {
-            bail!(
-                "{name} was unarchived to {folder_text}, but it looks like {}, which is already in your library.",
-                copy.of
-            )
+        // A fingerprint match only looks like a copy, so the folder stays for the user to decide.
+        if library.game(&copy.id).is_none_or(|game| game.removed) {
+            bail!("{name} holds a copy of {}, which you removed from your library.", copy.of)
         }
-        // A copy of a game already in the library (extracted by hand): that game records the
-        // archive instead, and the copy goes to the Trash, so unarchiving again does not pile up
-        // copies.
-        copied = true;
-        // One archive per game: an archive it already records stays hidden, and this one is
-        // reported so the user can delete it.
-        if let Some(recorded) = original.source_archive.as_deref().filter(|recorded| Path::new(recorded).is_file())
-            && recorded != archive_text
-        {
-            let recorded = Path::new(recorded).file_name().unwrap_or_default().to_string_lossy();
-            bail!("{name} holds the same game as {recorded}, which is already in your library.")
-        }
-        original.source_archive = Some(archive_text.to_string());
-        Ok(PathBuf::from(&original.folder))
+        bail!(
+            "{name} was unarchived to {folder_text}, but it looks like {}, which is already in your library.",
+            copy.of
+        )
     });
-    // Only once the original records the archive; a copy that looks the same may still differ.
-    let recorded = match recorded {
-        Ok(original) if copied => crate::library::move_to_trash(&folder).map(|()| original).with_context(|| {
-            format!("{name} holds a copy of a game already in your library, but {folder_text} could not be moved to the Trash.")
-        }),
-        recorded => recorded,
-    };
     super::refresh_archives(core);
     recorded
 }

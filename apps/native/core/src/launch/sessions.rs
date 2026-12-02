@@ -197,45 +197,55 @@ impl Tracker {
     }
 
     /// Records how a launch ended and adds its time to the game's playtime, then (with `hook`)
-    /// runs the gameEnd hook.
+    /// runs the gameEnd hook, saved or not.
     /// `ended_at` equal to the launch's start credits no time.
     fn finish(&self, launch_id: &str, ended_at: String, outcome: Outcome, detail: String, log: String, hook: bool) {
-        let saved = self.store.update(|library| {
-            let Some(launch) = library.launches.iter_mut().find(|launch| launch.id == launch_id) else {
-                return Ok(None);
-            };
-            launch.ended_at = Some(ended_at);
-            launch.outcome = outcome;
-            launch.detail = detail;
-            launch.log = [launch.log.as_str(), log.as_str()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            let finished = launch.clone();
-            // A first total from the history already includes this launch.
-            let total = library.game(&finished.game_id).map(|game| match game.playtime {
-                None => model::playtime(game, &library.launches),
-                Some(playtime) => playtime + model::launch_seconds(&finished),
-            });
-            if let (Some(total), Some(game)) = (total, library.game_mut(&finished.game_id)) {
-                game.playtime = Some(total);
-            }
-            Ok(Some(finished.game_id))
+        let game_id = self.store.read(|library| {
+            library.launches.iter().find(|launch| launch.id == launch_id).map(|launch| launch.game_id.clone())
         });
-        match saved {
-            Ok(Some(game_id)) if hook => {
-                if let Some(game) = self.store.read(|library| library.game(&game_id).cloned()) {
-                    hooks::game_hook(&self.store, HookEvent::GameEnd, &game);
+        // An outside edit can leave library.json unreadable for a moment, which fails the save.
+        // A session's end (`hook`) retries for a minute rather than leaving the launch Running; a
+        // launch that failed to start reports at once.
+        let mut attempts = if hook { 60 } else { 1 };
+        loop {
+            attempts -= 1;
+            let saved = self.store.update(|library| {
+                let Some(launch) = library.launches.iter_mut().find(|launch| launch.id == launch_id) else {
+                    return Ok(());
+                };
+                launch.ended_at = Some(ended_at.clone());
+                launch.outcome = outcome;
+                launch.detail = detail.clone();
+                launch.log = [launch.log.as_str(), log.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let finished = launch.clone();
+                // A first total from the history already includes this launch.
+                let total = library.game(&finished.game_id).map(|game| match game.playtime {
+                    None => model::playtime(game, &library.launches),
+                    Some(playtime) => playtime + model::launch_seconds(&finished),
+                });
+                if let (Some(total), Some(game)) = (total, library.game_mut(&finished.game_id)) {
+                    game.playtime = Some(total);
                 }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                log::warn!("Could not save launch result: {error:#}");
-                self.notifier.changed();
+                Ok(())
+            });
+            match saved {
+                Ok(()) => break,
+                Err(error) if attempts == 0 => {
+                    log::warn!("Could not save launch result: {error:#}");
+                    self.notifier.changed();
+                    break;
+                }
+                Err(_) => std::thread::sleep(Duration::from_secs(1)),
             }
         }
         if hook {
+            if let Some(game) = game_id.and_then(|id| self.store.read(|library| library.game(&id).cloned())) {
+                hooks::game_hook(&self.store, HookEvent::GameEnd, &game);
+            }
             self.recording.fetch_sub(1, Ordering::SeqCst);
         }
     }
@@ -737,5 +747,34 @@ mod tests {
         let error = start(&core, &core.game(ID).unwrap(), options()).unwrap_err();
         assert!(crate::error::is_cancelled(&error));
         assert!(!core.sessions.is_running(ID));
+    }
+
+    #[test]
+    fn a_game_that_ends_during_a_half_written_outside_edit_still_records_how_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("library.json"), library_with_game(dir.path())).unwrap();
+        let core = Aperto::open(&data).unwrap();
+        let options = StartOptions {
+            runtime: "macOS".into(),
+            program: "/bin/sleep".into(),
+            args: vec!["30".into()],
+            env: vec![],
+            sandbox: None,
+            flags: None,
+            place: None,
+            exit_code: None,
+            stop: None,
+        };
+        start(&core, &core.game(ID).unwrap(), options).unwrap();
+        let file = core.store.file().to_path_buf();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, "{\"version\": 1, \"games\": [").unwrap();
+        core.sessions.stop(ID);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(latest(&core).outcome, Outcome::Running);
+        std::fs::write(&file, saved).unwrap();
+        assert_eq!(wait_until_finished(&core).outcome, Outcome::Stopped);
     }
 }
