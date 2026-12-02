@@ -2,10 +2,8 @@
 //! and Stop, "Show in Finder", and the password dialog 7zz asks for (owner decision).
 
 use super::GamePage;
-use crate::ui::common;
-use crate::ui::common::Button;
-use crate::ui::common::Hugeicon;
-use crate::ui::sidebar;
+use crate::theme::Type as _;
+use crate::ui::common::{self, Button, Hugeicon};
 use aperto_core::Cancel;
 use aperto_core::model;
 use aperto_core::scan::archives::{ArchivedEntry, PasswordNeeded};
@@ -13,8 +11,7 @@ use aperto_core::task::Progress;
 use futures::StreamExt as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use std::path::{Path, PathBuf};
@@ -26,7 +23,25 @@ pub(super) struct ArchiveJob {
     cancel: Cancel,
     progress: Option<Progress>,
     error: Option<(PathBuf, String)>,
-    password: Option<Entity<InputState>>,
+    /// The password field while 7zz asks, and its Return handler.
+    password: Option<(Entity<InputState>, Subscription)>,
+}
+
+/// The size shown on an archive's page, read once per archive rather than on every frame.
+#[derive(Default)]
+pub(super) struct ArchiveSize(Option<(PathBuf, u64)>);
+
+impl ArchiveSize {
+    fn of(&mut self, path: &Path) -> u64 {
+        match &self.0 {
+            Some((known, size)) if known == path => *size,
+            _ => {
+                let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+                self.0 = Some((path.to_path_buf(), size));
+                size
+            }
+        }
+    }
 }
 
 impl GamePage {
@@ -36,8 +51,8 @@ impl GamePage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let size = self.archive_size.of(&entry.path);
         let theme = cx.theme();
-        let size = std::fs::metadata(&entry.path).map_or(0, |meta| meta.len());
         let running = self.archive.archive.as_deref() == Some(entry.path.as_path());
         let other = self.archive.archive.is_some() && !running;
         let progress = self.archive.progress.clone().filter(|_| running);
@@ -50,7 +65,7 @@ impl GamePage {
                 .flex_col()
                 .gap(px(2.))
                 .min_w_0()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+                .child(div().type_xs().text_color(theme.muted_foreground).child(label))
                 .child(div().truncate().child(value))
         };
         div()
@@ -87,14 +102,14 @@ impl GamePage {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(entry.name.clone()))
+                                    .child(div().type_3xl().font_weight(FontWeight::SEMIBOLD).child(entry.name.clone()))
                                     .child(
                                         div()
                                             .rounded(px(6.))
                                             .bg(theme.secondary)
                                             .px_2()
                                             .py(px(2.))
-                                            .text_xs()
+                                            .type_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .child("Archived"),
                                     ),
@@ -103,7 +118,7 @@ impl GamePage {
                                 div()
                                     .mt_1()
                                     .truncate()
-                                    .text_xs()
+                                    .type_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(file.clone()),
                             ),
@@ -125,12 +140,15 @@ impl GamePage {
                             .items_center()
                             .gap_2()
                             .child(
+                                // Play's size and its 1px inset (see `render_actions`).
                                 Button::new("unarchive")
                                     .primary()
                                     .large()
-                                    .h(px(44.))
-                                    .min_w(px(144.))
+                                    .m(px(1.))
+                                    .h(px(42.))
+                                    .min_w(px(142.))
                                     .text_base()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .icon(Hugeicon::Archive)
                                     .label("Unarchive")
                                     .loading(running)
@@ -141,12 +159,16 @@ impl GamePage {
                             )
                             .when(running, |this| {
                                 this.child(
-                                    Button::new("stop-unarchive").outline().large().h(px(44.)).label("Stop").on_click(
-                                        cx.listener(|this, _, _, cx| {
+                                    Button::new("stop-unarchive")
+                                        .outline()
+                                        .large()
+                                        .h(px(44.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .label("Stop")
+                                        .on_click(cx.listener(|this, _, _, cx| {
                                             this.archive.cancel.cancel();
                                             cx.notify();
-                                        }),
-                                    ),
+                                        })),
                                 )
                             }),
                     )
@@ -170,7 +192,7 @@ impl GamePage {
                         div().ml_auto().child(
                             Button::new("archive-finder")
                                 .outline()
-                                .size(px(36.))
+                                .large()
                                 .icon(Hugeicon::FolderOpen)
                                 .accessibility_label("Show in Finder")
                                 .tooltip("Show in Finder")
@@ -248,18 +270,26 @@ impl GamePage {
         .detach();
     }
 
-    /// 7zz needs a password: ask for it (never stored), then try again with it.
+    /// 7zz needs a password: ask for it (never stored), then try again with it. Return submits.
     fn ask_password(&mut self, archive: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).masked(true));
         input.read(cx).focus_handle(cx).focus(window, cx);
-        self.archive.password = Some(input.clone());
+        let submit_on_return = {
+            let archive = archive.clone();
+            cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.submit_password(archive.clone(), window, cx);
+                }
+            })
+        };
+        self.archive.password = Some((input.clone(), submit_on_return));
         let page = cx.entity().downgrade();
-        let name = sidebar::selected_archive(self.state.read(cx)).map(|entry| entry.name.clone()).unwrap_or_default();
+        let state = self.state.read(cx);
+        let name = state.snapshot.archives.iter().find(|entry| entry.path == archive).map(|entry| entry.name.clone());
+        let title = format!("Unarchive {}", name.unwrap_or_default());
         window.open_dialog(cx, move |dialog, _, cx| {
             let (submit, archive) = (page.clone(), archive.clone());
-            dialog
-                .w(px(384.))
-                .title(SharedString::from(format!("Unarchive {name}")))
+            common::dialog(dialog, title.clone(), cx)
                 .child(
                     div()
                         .flex()
@@ -267,43 +297,40 @@ impl GamePage {
                         .gap_4()
                         .child(
                             div()
-                                .text_sm()
+                                .type_sm()
                                 .text_color(cx.theme().muted_foreground)
                                 .child("This archive needs a password."),
                         )
                         .child(Input::new(&input).id("archive-password")),
                 )
                 .footer(
-                    DialogFooter::new()
+                    common::dialog_footer(cx)
                         .child(
                             Button::new("password-cancel")
                                 .outline()
+                                .font_weight(FontWeight::MEDIUM)
                                 .label("Cancel")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(Button::new("password-unarchive").primary().label("Unarchive").on_click(
-                            move |_, window, cx| {
-                                let archive = archive.clone();
-                                submit
-                                    .update(cx, |this, cx| {
-                                        let password = this
-                                            .archive
-                                            .password
-                                            .take()
-                                            .map(|input| input.read(cx).value().to_string());
-                                        window.close_dialog(cx);
-                                        this.unarchive(
-                                            archive,
-                                            password.filter(|password| !password.is_empty()),
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .ok();
-                            },
-                        )),
+                        .child(
+                            Button::new("password-unarchive")
+                                .primary()
+                                .font_weight(FontWeight::MEDIUM)
+                                .label("Unarchive")
+                                .on_click(move |_, window, cx| {
+                                    let archive = archive.clone();
+                                    submit.update(cx, |this, cx| this.submit_password(archive, window, cx)).ok();
+                                }),
+                        ),
                 )
         });
+    }
+
+    fn submit_password(&mut self, archive: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((input, _)) = self.archive.password.take() else { return };
+        let password = input.read(cx).value().to_string();
+        window.close_dialog(cx);
+        self.unarchive(archive, Some(password).filter(|password| !password.is_empty()), window, cx);
     }
 }
 

@@ -232,8 +232,9 @@ impl TagEditor {
             .iter()
             .map(|tag| common::text_width(tag, px(12.), FontWeight::NORMAL, window, cx) + px(16.))
             .collect();
-        // Field padding (4 + 8), the chevron and the gaps around it.
-        let room = width - px(36.);
+        // The probe measures the field inside its padding, so only the chevron and its gap are
+        // taken off; the "+N" count and its gap come off too when some chips are left out.
+        let room = width - px(20.);
         let fits = |room: Pixels| {
             let mut used = px(0.);
             chips
@@ -247,7 +248,9 @@ impl TagEditor {
         if fits(room) == chips.len() {
             return 0;
         }
-        chips.len() - fits(room - px(28.))
+        let count = |hidden: usize| common::text_width(&format!("+{hidden}"), px(12.), FontWeight::NORMAL, window, cx);
+        let shown = fits(room - count(chips.len()) - px(4.));
+        chips.len() - shown
     }
 }
 
