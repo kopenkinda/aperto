@@ -622,7 +622,7 @@ impl Settings {
                     "F95zone",
                     control,
                     Some(hint(format!(
-                        "Aperto compares the version in each game's folder name with its F95zone thread twice a day, while it runs. Games tagged from Steam are found on F95zone by their exact title. {checked}"
+                        "Aperto compares the version in each game's folder name with its F95zone thread twice a day, while it runs. A game is linked to its thread when F95zone knows exactly one game by its name. {checked}"
                     ))),
                     cx,
                 )],

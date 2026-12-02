@@ -1,10 +1,11 @@
-//! F95zone update checks for linked games (spec: metadata.md §4, f95-press.md §1.6: one
-//! checker.php request per 100 games, stamp `updatesCheckedAt` only on success). Owner: meta.
+//! F95zone update checks (spec: metadata.md §4, f95-library-api.md §4, f95-press.md §1.6):
+//! unlinked games are matched by name first, then every linked thread's version is read; stamp
+//! `updatesCheckedAt` only on success. Owner: meta.
 
 use super::linking::{AutoTagReport, RefillReport};
 use crate::Aperto;
 use crate::error::Result;
-use crate::model::{self, Site, Update};
+use crate::model::{self, Game, Link, Site, Update};
 use crate::stores::f95;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError, TryLockError};
@@ -47,12 +48,11 @@ pub(crate) fn shared<T: Clone>(slot: &Mutex<Option<T>>, work: impl FnOnce() -> R
     Ok(report)
 }
 
-/// The checker answers at most 100 threads per request.
-const BATCH: usize = 100;
 const STALE_MS: i64 = 12 * 3_600_000;
 
-/// Checks every linked game (adult content on only), writes `update`, and notifies newly found
-/// updates ("<name> has an update" / "<n> games have updates").
+/// Links games F95zone knows by exactly one game of their name, checks every linked game
+/// (adult content on only), writes `update`, and notifies newly found updates ("<name> has an
+/// update" / "<n> games have updates").
 pub fn check_updates(core: &Aperto) -> Result<()> {
     // Updates come from F95zone, which only adult content turns on.
     if !core.store.read(|library| library.adult()) {
@@ -80,35 +80,51 @@ fn check(core: &Aperto) -> Result<()> {
         .listed()
         .map(|game| (game.id.clone(), game.update.as_ref().map(|update| update.latest.clone())))
         .collect();
+    let unlinked: Vec<&Game> = library.listed().filter(|game| game.link(Site::F95).is_none()).collect();
     let mut seen = HashSet::new();
     let threads: Vec<String> = library
         .listed()
         .filter_map(|game| game.link(Site::F95).map(|link| link.id.clone()))
         .filter(|id| seen.insert(id.clone()))
         .collect();
-    let mut versions = HashMap::new();
-    // Any failed batch leaves `updatesCheckedAt` alone so the next focus tries again, and the
+    let total = unlinked.len() + threads.len();
+    let progress = |checked: usize| {
+        *core.updates.progress.lock().unwrap() = Some((checked, total));
+        core.changed();
+    };
+    // Any failed request leaves `updatesCheckedAt` alone so the next focus tries again, and the
     // manual "Check now" sees the error.
     let mut failure = None;
-    for (index, batch) in threads.chunks(BATCH).enumerate() {
-        *core.updates.progress.lock().unwrap() = Some((index * BATCH, threads.len()));
-        core.changed();
-        match f95::versions(batch) {
-            Ok(found) => versions.extend(found),
-            Err(error) => failure = Some(error),
+    let mut matched = Vec::new();
+    for (index, game) in unlinked.iter().enumerate() {
+        progress(index);
+        match f95::match_thread(&game.name) {
+            Ok(Some(hit)) => matched.push((game.id.clone(), hit)),
+            Ok(None) => {}
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
         }
     }
+    let (versions, result) = f95::versions(&threads, &mut |checked| progress(unlinked.len() + checked));
+    let failure = failure.or(result.err());
     let now = model::now_iso();
     core.store.update(|library| {
+        for (id, hit) in &matched {
+            // Still unlinked: the user may have linked it during the check.
+            let Some(game) = library.game_mut(id).filter(|game| !game.removed && game.link(Site::F95).is_none()) else {
+                continue;
+            };
+            let link = Link { id: hit.thread_id.clone(), title: hit.name.clone() };
+            game.links.get_or_insert_default().set(Site::F95, Some(link));
+            game.update = hit.version.clone().map(|latest| update_record(game, latest));
+        }
         for game in library.games.iter_mut().filter(|game| !game.removed) {
             // Read by the thread the game is linked to now: the user may have linked another
             // thread, or unlinked this one, during the check.
             let Some(latest) = game.link(Site::F95).and_then(|link| versions.get(&link.id)) else { continue };
-            game.update = Some(Update {
-                installed: model::installed_version(game),
-                latest: latest.clone(),
-                checked_at: now.clone(),
-            });
+            game.update = Some(update_record(game, latest.clone()));
         }
         if failure.is_none() {
             library.updates_checked_at = Some(now.clone());
@@ -136,6 +152,11 @@ fn check(core: &Aperto) -> Result<()> {
         ),
     }
     failure.map_or(Ok(()), Err)
+}
+
+/// What a check learned: this copy's version and F95zone's.
+pub(super) fn update_record(game: &Game, latest: String) -> Update {
+    Update { installed: model::installed_version(game), latest, checked_at: model::now_iso() }
 }
 
 /// Checks when adult content is on and the last check is missing or older than 12 h. Runs on

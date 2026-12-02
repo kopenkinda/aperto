@@ -1,5 +1,6 @@
 //! Searching store pages, linking games, Find tags and Re-add tags (spec: metadata.md §3, §5,
-//! §6). Owner: meta. No F95 search UI in the rewrite; F95 details come from `stores::f95`.
+//! §6). Owner: meta. No F95 search UI in the rewrite: F95zone games are only matched
+//! automatically, and every F95 request goes through `stores::f95`.
 
 use super::artwork::{self, ArtworkSource};
 use super::updates::shared;
@@ -63,7 +64,7 @@ pub struct RefillReport {
 }
 
 /// Searches one site, or every site (steam, gog, dlsite, itch). Empty query: `[]`. F95zone is
-/// never searched: its search needs an account (owner decision), so F95 links are only kept.
+/// never searched by hand (owner decision): Find tags and update checks match it automatically.
 pub fn search(query: &str, site: Option<Site>) -> Vec<MetadataMatch> {
     if query.trim().is_empty() {
         return Vec::new();
@@ -100,12 +101,8 @@ pub fn details(site: Site, id: &str) -> Result<MetadataDetails> {
         Site::Itch => itch_details(id),
         Site::Dlsite => dlsite_details(id),
         Site::F95 => {
-            if !NUMBER.is_match(id) {
-                bail!("Invalid game reference.");
-            }
-            // Guests see no post images on F95zone, so a thread gives tags but no banner.
-            let thread = stores::f95::thread(id)?;
-            Ok(MetadataDetails { tags: thread.tags, banner: None })
+            let details = stores::f95::details(id)?;
+            Ok(MetadataDetails { tags: details.tags, banner: details.cover })
         }
     }
 }
@@ -167,14 +164,20 @@ pub fn auto_tag(core: &Aperto) -> Result<AutoTagReport> {
                 tag_linked(core, game, site, &mut report);
                 continue;
             }
-            // No new F95zone matches: its search needs an account (owner decision).
-            let shown: Vec<Site> = model::shown_sites(&library).into_iter().filter(|site| *site != Site::F95).collect();
+            let shown = model::shown_sites(&library);
             if shown.is_empty() {
                 continue;
             }
             let query = model::search_name(&game.name);
-            let matches = parallel(&shown, |site| search_site(*site, &query));
-            let found = matches.into_iter().flatten().find(|item| model::title_matches(&game.name, &item.title));
+            let matches = parallel(&shown, |site| match site {
+                Site::F95 => f95_match(&game.name).into_iter().collect(),
+                site => search_site(*site, &query),
+            });
+            // F95zone's match already passed its own exact-name rule.
+            let found = matches
+                .into_iter()
+                .flatten()
+                .find(|item| item.site == Site::F95 || model::title_matches(&game.name, &item.title));
             let Some((found, details)) = found.and_then(|item| details(item.site, &item.id).ok().map(|d| (item, d)))
             else {
                 report.unmatched.push(game.name.clone());
@@ -188,7 +191,7 @@ pub fn auto_tag(core: &Aperto) -> Result<AutoTagReport> {
                 report.banners.push(game.name.clone());
             }
             let link = Link { id: found.id.clone(), title: found.title.clone() };
-            if add_found(core, game, &details.tags, Some((found.site, link))) {
+            if add_found(core, game, &details.tags, Some((found.site, link, found.version.clone()))) {
                 report.tagged.push(game.name.clone());
             }
         }
@@ -210,8 +213,7 @@ fn tag_linked(core: &Aperto, game: &Game, site: Site, report: &mut AutoTagReport
             report.tagged.push(game.name.clone());
         }
     }
-    // F95zone shows guests no images, so F95 banners stay as they are.
-    if game.banner.is_some() || site == Site::F95 {
+    if game.banner.is_some() {
         return;
     }
     let found = fetched.unwrap_or_else(|| details(site, id).ok());
@@ -220,6 +222,22 @@ fn tag_linked(core: &Aperto, game: &Game, site: Site, report: &mut AutoTagReport
     {
         report.banners.push(game.name.clone());
     }
+}
+
+/// The F95zone thread a game links to automatically; failures are only logged.
+fn f95_match(name: &str) -> Option<MetadataMatch> {
+    let hit = stores::f95::match_thread(name)
+        .inspect_err(|error| log::warn!("Could not look up {name} on F95zone: {error:#}"))
+        .ok()??;
+    Some(MetadataMatch {
+        site: Site::F95,
+        id: hit.thread_id,
+        title: hit.name,
+        detail: hit.developer,
+        version: hit.version,
+        cover: None,
+        banner: None,
+    })
 }
 
 /// Sets a found banner; failures are only logged (Find tags goes on).
@@ -264,14 +282,18 @@ pub fn refill_tags(core: &Aperto) -> Result<RefillReport> {
     })
 }
 
-/// Adds found tags (and a link) to a game of a Find tags or Re-add tags run; a game removed
-/// meanwhile, or a failed write, is skipped (and logged) so the run goes on.
-fn add_found(core: &Aperto, game: &Game, tags: &[String], link: Option<(Site, Link)>) -> bool {
+/// Adds found tags (and a link, with the F95zone version it gave) to a game of a Find tags or
+/// Re-add tags run; a game removed meanwhile, or a failed write, is skipped (and logged) so the
+/// run goes on.
+fn add_found(core: &Aperto, game: &Game, tags: &[String], link: Option<(Site, Link, Option<String>)>) -> bool {
     let added = core.store.update(|library| {
         let tags = with_tags(library, &game.id, tags)?;
         let current = listed_mut(library, &game.id)?;
         current.tags = tags;
-        if let Some((site, link)) = link {
+        if let Some((site, link, version)) = link {
+            if site == Site::F95 {
+                current.update = version.map(|latest| super::updates::update_record(current, latest));
+            }
             current.links.get_or_insert_default().set(site, Some(link));
         }
         Ok(())
