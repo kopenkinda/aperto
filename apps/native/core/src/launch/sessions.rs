@@ -271,10 +271,13 @@ fn record_launch(
     Ok((id, started_at))
 }
 
-/// Sets when the game was last played and counts the play. The new launch is already in the
-/// history, so a first count from it includes this one.
-fn count_play(store: &Store, game_id: &str, started_at: &str) {
+/// Starts the launch's playtime at `started_at`, sets when the game was last played and counts
+/// the play. The new launch is already in the history, so a first count from it includes this one.
+fn count_play(store: &Store, launch_id: &str, game_id: &str, started_at: &str) {
     let counted = store.update(|library| {
+        if let Some(launch) = library.launches.iter_mut().find(|launch| launch.id == launch_id) {
+            launch.started_at = started_at.to_string();
+        }
         let history = library.launches.iter().filter(|launch| launch.game_id == game_id).count() as i64;
         let game = library.game_mut(game_id).ok_or_else(|| anyhow!("This game is no longer in the library."))?;
         game.last_played = Some(started_at.to_string());
@@ -374,6 +377,7 @@ pub fn start(core: &Aperto, game: &Game, options: StartOptions) -> Result<()> {
         }
     };
     core.sessions.register(&tracker, &game.id, Session { place, stopped: false, stop });
+    count_play(&core.store, &launch_id, &game.id, &started_at);
 
     let log = Arc::new(Mutex::new(String::new()));
     let (closed, output_closed) = mpsc::channel::<()>();
@@ -430,7 +434,6 @@ pub fn start(core: &Aperto, game: &Game, options: StartOptions) -> Result<()> {
         let outcome = if stopped { Outcome::Stopped } else { outcome };
         tracker.finish(&launch_id, model::now_iso(), outcome, detail, log, true);
     });
-    count_play(&core.store, &game.id, &started_at);
     Ok(())
 }
 
@@ -457,12 +460,12 @@ fn processes() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Spawns the Steam launcher, then polls `ps` every 2 s: seen then gone twice = ended; never seen
-/// in 180 s = failed.
+/// Writes the launch record, spawns the Steam launcher, then polls `ps` every 2 s: seen then gone
+/// twice = ended; never seen in 180 s = failed.
 ///
 /// Steam may first need to start, sign in, or update the game, so the game has three minutes to
 /// appear. A launcher often hands over to the game, so two empty checks in a row mean it closed.
-/// The play counts once the game appears; a launch it never appeared in credits no time.
+/// The play and its time start once the game appears; a launch it never appeared in credits none.
 pub fn follow_steam(
     core: &Aperto,
     game: &Game,
@@ -470,22 +473,31 @@ pub fn follow_steam(
     options: FollowOptions,
 ) -> Result<()> {
     core.sessions.check_stop(&game.id)?;
-    let mut child =
-        launcher.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
-    std::thread::spawn(move || child.wait());
     let FollowOptions { runtime, flags, place, client, matches, stop } = options;
+    // Recorded before Steam hears of the game, so it never starts one Aperto has no session for.
     let (launch_id, started_at) = record_launch(core, game, &runtime, flags, false)?;
     let tracker = Tracker::new(core);
-    core.sessions.register(&tracker, &game.id, Session { place, stopped: false, stop });
+    let spawned = launcher.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            let detail = error.to_string();
+            tracker.finish(&launch_id, started_at, Outcome::Failed, detail.clone(), String::new(), false);
+            return Err(anyhow!(detail));
+        }
+    };
+    std::thread::spawn(move || child.wait());
+    core.sessions.register(&tracker, &game.id, Session { place, stopped: false, stop: Arc::clone(&stop) });
     let game_id = game.id.clone();
     std::thread::spawn(move || {
         let stopped = || tracker.map.lock().unwrap().get(&game_id).is_none_or(|session| session.stopped);
+        // Every line goes through the matcher, which may remember what it saw.
+        let running = || processes().iter().filter(|line| matches(line)).count() > 0;
         let (mut seen, mut misses, mut waited) = (false, 0, Duration::ZERO);
         while !stopped() {
-            // Every line goes through the matcher, which may remember what it saw.
-            if processes().iter().filter(|line| matches(line)).count() > 0 {
+            if running() {
                 if !seen {
-                    count_play(&tracker.store, &game_id, &started_at);
+                    count_play(&tracker.store, &launch_id, &game_id, &model::now_iso());
                 }
                 seen = true;
                 misses = 0;
@@ -515,6 +527,19 @@ pub fn follow_steam(
         };
         let ended_at = if seen { model::now_iso() } else { started_at };
         tracker.finish(&launch_id, ended_at, outcome, detail, String::new(), true);
+        // Stopped before the game appeared: Steam may still start it, so it is ended if it does
+        // within the three minutes, unless the game was launched again meanwhile.
+        while stopped
+            && !seen
+            && waited < Duration::from_secs(180)
+            && !tracker.map.lock().unwrap().contains_key(&game_id)
+        {
+            if running() {
+                stop();
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            waited += Duration::from_secs(2);
+        }
     });
     Ok(())
 }
@@ -649,15 +674,22 @@ mod tests {
         let launch = wait_until_finished(&core);
         assert_eq!((launch.outcome, launch.detail.as_str()), (Outcome::Stopped, "Process ended with SIGKILL."));
 
-        // Stopped before Steam started the game: no play and no time.
+        // Stopped before Steam started the game: no play and no time, and the game Steam starts
+        // afterwards is ended. A stand-in under this test's own folder plays the game.
+        let app = dir.path().join("Moon.app");
+        let program = app.join("Contents/MacOS/Moon");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        let contents = crate::launch::app_processes(&app.display().to_string());
+        let marker = contents.to_lowercase();
         let before = core.game(ID).unwrap();
         let steam = FollowOptions {
             runtime: "Steam".into(),
             flags: vec![],
             place: None,
             client: "Steam".into(),
-            matches: Box::new(|_| false),
-            stop: Arc::new(|| {}),
+            matches: Box::new(move |line| line.contains(&marker)),
+            stop: Arc::new(move || crate::launch::end_app(&contents)),
         };
         follow_steam(&core, &before, Command::new("/usr/bin/true"), steam).unwrap();
         core.sessions.stop(ID);
@@ -668,6 +700,12 @@ mod tests {
             (after.plays, after.last_played, after.playtime),
             (before.plays, before.last_played, before.playtime)
         );
+        let mut late = Command::new(&program).arg("30").spawn().unwrap();
+        let ended = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            late.try_wait().unwrap().is_some()
+        });
+        assert!(ended, "the game Steam started after Stop kept running");
 
         // Quitting returns only once the stopped game's launch is recorded.
         start(&core, &core.game(ID).unwrap(), options()).unwrap();
