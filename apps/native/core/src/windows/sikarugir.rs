@@ -21,7 +21,10 @@ pub fn list_wrappers() -> Vec<String> {
                 .flatten()
                 .filter_map(|entry| {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    let stem = name.len().checked_sub(4).filter(|&at| name[at..].eq_ignore_ascii_case(".app"))?;
+                    let stem = name
+                        .len()
+                        .checked_sub(4)
+                        .filter(|&at| name.get(at..).is_some_and(|end| end.eq_ignore_ascii_case(".app")))?;
                     let app = entry.path();
                     (app.join("Contents/MacOS/wineskinlauncher").exists()
                         && app.join("Contents/SharedSupport/wine/bin").exists())
