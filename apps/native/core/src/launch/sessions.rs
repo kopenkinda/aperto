@@ -39,7 +39,7 @@ pub struct Sessions {
     /// Shared with the threads that follow each game until it ends.
     pub map: SessionMap,
     /// Launches still preparing (start hook, Ren'Py or mkxp-z downloads): Stop cancels them.
-    pub(crate) preparing: Mutex<HashMap<String, Cancel>>,
+    pub(crate) preparing: Arc<Mutex<HashMap<String, Cancel>>>,
     /// A start hook's problem, by game, for the launch record about to be written.
     pub(crate) start_problems: Mutex<HashMap<String, String>>,
     /// Sessions whose launch record and playtime are not written yet. A session leaves `map` as
@@ -165,6 +165,7 @@ pub struct StartOptions {
 struct Tracker {
     store: Arc<Store>,
     map: SessionMap,
+    preparing: Arc<Mutex<HashMap<String, Cancel>>>,
     recording: Arc<AtomicUsize>,
     notifier: Notifier,
 }
@@ -174,6 +175,7 @@ impl Tracker {
         Tracker {
             store: Arc::clone(&core.store),
             map: Arc::clone(&core.sessions.map),
+            preparing: Arc::clone(&core.sessions.preparing),
             recording: Arc::clone(&core.sessions.recording),
             notifier: core.notifier.clone(),
         }
@@ -528,15 +530,20 @@ pub fn follow_steam(
         let ended_at = if seen { model::now_iso() } else { started_at };
         tracker.finish(&launch_id, ended_at, outcome, detail, String::new(), true);
         // Stopped before the game appeared: Steam may still start it, so it is ended if it does
-        // within the three minutes, unless the game was launched again meanwhile.
-        while stopped
-            && !seen
-            && waited < Duration::from_secs(180)
-            && !tracker.map.lock().unwrap().contains_key(&game_id)
-        {
-            if running() {
+        // within the three minutes. A new launch of the game retires this for good from the moment
+        // it starts preparing; `preparing` stays locked through the kill, so none can start then.
+        while stopped && !seen && waited < Duration::from_secs(180) {
+            let found = running();
+            let map = tracker.map.lock().unwrap();
+            let preparing = tracker.preparing.lock().unwrap();
+            if map.contains_key(&game_id) || preparing.contains_key(&game_id) {
+                break;
+            }
+            drop(map);
+            if found {
                 stop();
             }
+            drop(preparing);
             std::thread::sleep(Duration::from_secs(2));
             waited += Duration::from_secs(2);
         }
@@ -706,6 +713,15 @@ mod tests {
             late.try_wait().unwrap().is_some()
         });
         assert!(ended, "the game Steam started after Stop kept running");
+        // Launching the game again retires that watch: the new launch's game keeps running.
+        core.sessions.preparing.lock().unwrap().insert(ID.into(), Cancel::new());
+        let mut relaunched = Command::new(&program).arg("30").spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        let survived = relaunched.try_wait().unwrap().is_none();
+        relaunched.kill().unwrap();
+        relaunched.wait().unwrap();
+        core.sessions.preparing.lock().unwrap().clear();
+        assert!(survived, "the watch after Stop ended a new launch of the game");
 
         // Quitting returns only once the stopped game's launch is recorded.
         start(&core, &core.game(ID).unwrap(), options()).unwrap();
