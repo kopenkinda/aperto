@@ -57,7 +57,6 @@ pub fn finish_sign_in(core: &Aperto, redirect_url: &str) -> Result<()> {
         core.accounts.set_credential(StoreSite::Gog, Some(&tokens.refresh))?;
         *core.stores.gog.access.lock().unwrap() = Some((tokens.access, tokens.expires_at));
     }
-    core.stores.forget_owned(StoreSite::Gog);
     core.accounts.set(StoreSite::Gog, AccountState::SignedIn { name });
     Ok(())
 }

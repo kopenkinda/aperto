@@ -30,8 +30,8 @@ pub fn sign_in(core: &Aperto, key: &str) -> Result<()> {
     }
     let name = profile(core, key)?;
     core.accounts.set_credential(StoreSite::Itch, Some(key))?;
-    core.stores.forget_owned(StoreSite::Itch);
     core.accounts.set(StoreSite::Itch, AccountState::SignedIn { name });
+    core.stores.forget_owned(StoreSite::Itch);
     Ok(())
 }
 
@@ -114,11 +114,8 @@ fn call(core: &Aperto, key: &str, path: &str) -> Result<Value> {
         .and_then(Value::as_array)
         .map(|errors| errors.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let invalid_key = errors.contains(&"invalid key");
-    if invalid_key || matches!(response.status().as_u16(), 401 | 403) {
+    if errors.contains(&"invalid key") || matches!(response.status().as_u16(), 401 | 403) {
         core.accounts.expire(StoreSite::Itch);
-    }
-    if invalid_key {
         bail!(REFUSED);
     }
     match body {

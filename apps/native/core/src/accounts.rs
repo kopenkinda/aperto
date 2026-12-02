@@ -56,7 +56,8 @@ impl AccountState {
 
 /// Account state of every store plus credential storage. Lives in [`Aperto::accounts`].
 pub struct Accounts {
-    states: Mutex<HashMap<StoreSite, AccountState>>,
+    /// Each store's state and its generation (see [`Accounts::generation`]).
+    states: Mutex<HashMap<StoreSite, (AccountState, u64)>>,
     /// `None`: the Keychain. `Some(dir)`: one file per store (development).
     file_store: Option<PathBuf>,
     notifier: Notifier,
@@ -70,14 +71,21 @@ impl Accounts {
         let real = crate::store::home().join("Library/Application Support/Aperto");
         let development = cfg!(test) || data_dir != real;
         Self {
-            states: Mutex::new(StoreSite::ALL.into_iter().map(|store| (store, AccountState::Checking)).collect()),
+            states: Mutex::new(StoreSite::ALL.into_iter().map(|store| (store, (AccountState::Checking, 0))).collect()),
             file_store: development.then(|| data_dir.join("dev-credentials")),
             notifier,
         }
     }
 
     pub fn state(&self, store: StoreSite) -> AccountState {
-        self.states.lock().unwrap().get(&store).cloned().unwrap_or(AccountState::SignedOut)
+        self.states.lock().unwrap().get(&store).map_or(AccountState::SignedOut, |(state, _)| state.clone())
+    }
+
+    /// Counts every [`set`](Self::set) of a store's state. A result read under an older generation
+    /// belongs to an account that changed meanwhile, even one that looks the same (every DLsite
+    /// account is "your DLsite account").
+    pub fn generation(&self, store: StoreSite) -> u64 {
+        self.states.lock().unwrap().get(&store).map_or(0, |(_, generation)| *generation)
     }
 
     /// Every store's state, in store order.
@@ -87,16 +95,31 @@ impl Accounts {
 
     /// Sets a store's state and tells the app when it changed.
     pub fn set(&self, store: StoreSite, state: AccountState) {
-        let changed = self.states.lock().unwrap().insert(store, state.clone()) != Some(state);
+        self.set_if(store, None, state);
+    }
+
+    /// [`set`](Self::set), unless anything set the state since `generation`; returns whether it did.
+    fn set_if(&self, store: StoreSite, generation: Option<u64>, state: AccountState) -> bool {
+        let mut states = self.states.lock().unwrap();
+        let (current, count) = states.entry(store).or_insert((AccountState::SignedOut, 0));
+        if generation.is_some_and(|generation| generation != *count) {
+            return false;
+        }
+        *count += 1;
+        let changed = *current != state;
+        *current = state;
+        drop(states);
         if changed {
             self.notifier.changed();
         }
+        true
     }
 
     /// Marks a signed-in account expired (call when the store refuses the credential).
     pub fn expire(&self, store: StoreSite) {
+        let generation = self.generation(store);
         if let AccountState::SignedIn { name } = self.state(store) {
-            self.set(store, AccountState::Expired { name });
+            self.set_if(store, Some(generation), AccountState::Expired { name });
         }
     }
 
@@ -282,6 +305,7 @@ pub fn sign_in_page(store: StoreSite) -> Option<SignInPage> {
 /// Checks one store's stored credential with the store and sets its state. Network errors keep
 /// the account signed in (never report "signed out" for an outage). Owner: stores-a.
 pub fn verify(core: &Aperto, store: StoreSite) -> Result<()> {
+    let generation = core.accounts.generation(store);
     let previous = core.accounts.state(store);
     let checked = match has_credential(core, store) {
         Ok(false) => Ok(AccountState::SignedOut),
@@ -298,7 +322,7 @@ pub fn verify(core: &Aperto, store: StoreSite) -> Result<()> {
             Ok(AccountState::SignedOut)
         }
     };
-    apply(core, store, &previous, settled(store, &previous, checked));
+    apply(core, store, generation, settled(store, &previous, checked));
     Ok(())
 }
 
@@ -326,15 +350,12 @@ fn settled(store: StoreSite, previous: &AccountState, checked: Result<AccountSta
 }
 
 /// Sets a checked state unless a sign-in, sign-out or refusal changed the state while the check
-/// ran: that newer state wins over a check of the old credential.
-fn apply(core: &Aperto, store: StoreSite, previous: &AccountState, state: AccountState) {
-    if core.accounts.state(store) != *previous {
-        return;
-    }
-    if !state.is_signed_in() {
+/// ran (`generation` moved on): that newer state wins over a check of the old credential.
+fn apply(core: &Aperto, store: StoreSite, generation: u64, state: AccountState) {
+    let signed_in = state.is_signed_in();
+    if core.accounts.set_if(store, Some(generation), state) && !signed_in {
         core.stores.forget_owned(store);
     }
-    core.accounts.set(store, state);
 }
 
 /// The name shown when the store cannot say who is signed in (Electron's fallback copy).
@@ -348,8 +369,8 @@ pub(crate) fn fallback_name(store: StoreSite) -> String {
 
 /// Marks an account refused by its store, and drops the owned list read with it.
 pub(crate) fn refused(core: &Aperto, store: StoreSite) {
-    core.stores.forget_owned(store);
     core.accounts.expire(store);
+    core.stores.forget_owned(store);
 }
 
 /// Startup: imports Electron secrets once (see [`import_electron_secrets`]), then verifies every
@@ -416,8 +437,8 @@ pub fn sign_out(core: &Aperto, store: StoreSite) -> Result<()> {
         }
         _ => core.accounts.set_credential(store, None)?,
     }
-    core.stores.forget_owned(store);
     core.accounts.set(store, AccountState::SignedOut);
+    core.stores.forget_owned(store);
     Ok(())
 }
 
@@ -556,16 +577,22 @@ mod tests {
     }
 
     /// #18 and startup races: a check of the old credential never overrides a sign-in or
-    /// sign-out that finished while it ran.
+    /// sign-out that finished while it ran, even one that looks the same as before.
     #[test]
     fn a_late_check_never_overrides_a_newer_sign_in_or_out() {
         let (_dir, core) = open();
-        core.accounts.set(StoreSite::Gog, AccountState::SignedOut);
-        apply(&core, StoreSite::Gog, &AccountState::Checking, signed_in("Ada"));
-        assert_eq!(core.accounts.state(StoreSite::Gog), AccountState::SignedOut);
+        let dlsite = signed_in("your DLsite account");
+        core.accounts.set(StoreSite::Dlsite, dlsite.clone());
+        let checking = core.accounts.generation(StoreSite::Dlsite);
+        // Signed out and in again as another DLsite account, which shows the same.
+        core.accounts.set(StoreSite::Dlsite, AccountState::SignedOut);
+        core.accounts.set(StoreSite::Dlsite, dlsite.clone());
+        apply(&core, StoreSite::Dlsite, checking, AccountState::Expired { name: "your DLsite account".into() });
+        assert_eq!(core.accounts.state(StoreSite::Dlsite), dlsite);
 
         core.stores.owned.lock().unwrap().insert(StoreSite::Gog, Vec::new());
-        apply(&core, StoreSite::Gog, &AccountState::SignedOut, AccountState::Expired { name: "Ada".into() });
+        let current = core.accounts.generation(StoreSite::Gog);
+        apply(&core, StoreSite::Gog, current, AccountState::Expired { name: "Ada".into() });
         assert_eq!(core.accounts.state(StoreSite::Gog), AccountState::Expired { name: "Ada".into() });
         assert!(core.stores.owned.lock().unwrap().is_empty());
     }
