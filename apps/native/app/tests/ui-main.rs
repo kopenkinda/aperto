@@ -1,0 +1,101 @@
+//! Headless tests of the main window: search, selection, archived entries.
+
+use aperto_app::state::AppState;
+use aperto_app::window::{self, Windows};
+use aperto_core::scan::archives::ArchivedEntry;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+
+// Folders that do not exist, so nothing reads game files.
+const LIBRARY: &str = r#"{
+  "version": 1,
+  "games": [
+    {"id":"0c7b4a4e-7d2b-4e43-9c41-3f1f2a6b9d10","folder":"/nonexistent/Moon Road","root":"/nonexistent/Moon Road","name":"Moon Road","tags":["rpg"],"artwork":null,"runtime":null,"flags":[],"addedAt":"2026-01-01T00:00:00.000Z","lastPlayed":null,"removed":false},
+    {"id":"6a1f0d3e-58a4-4d8f-9a55-2b8f8f2b7c11","folder":"/nonexistent/Ember","root":"/nonexistent/Ember","name":"Ember","tags":["horror","short"],"artwork":null,"runtime":null,"flags":[],"addedAt":"2026-02-01T00:00:00.000Z","lastPlayed":null,"removed":false}
+  ],
+  "runtimes": [], "launches": [], "backups": []
+}"#;
+
+fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<AppState>, AnyWindowHandle) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("library.json"), LIBRARY).unwrap();
+    let state = cx.update(|cx| {
+        gpui_kit::init(cx);
+        aperto_app::theme::init(cx);
+        cx.set_global(Windows::default());
+        let state = AppState::init(dir.path(), |_, _, _| {}, cx);
+        window::open_main(cx);
+        state
+    });
+    cx.run_until_parked();
+    let handle = cx.update(|cx| cx.global::<Windows>().main.unwrap());
+    (dir, state, handle)
+}
+
+fn shown(state: &Entity<AppState>, cx: &mut TestAppContext) -> String {
+    state.read_with(cx, |state, _| state.shown_game().unwrap().name.clone())
+}
+
+#[gpui_kit::test]
+async fn search_narrows_the_list_by_name_or_tag_prefix_and_a_click_opens_the_match(cx: &mut TestAppContext) {
+    let (_dir, state, window) = open(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("search", cx);
+        window.input("moon", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("game-row", 1usize)).is_none());
+        window.click(("game-row", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&state, cx), "Moon Road");
+
+    // `tag:` terms match the start of a tag, and a search never changes what is selected.
+    state.update(cx, |state, cx| {
+        state.search = "tag:hor".into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    state.read_with(cx, |state, _| {
+        let names: Vec<&str> = state.visible_games().iter().map(|game| game.name.as_str()).collect();
+        assert_eq!(names, ["Ember"]);
+    });
+    assert_eq!(shown(&state, cx), "Moon Road");
+}
+
+#[gpui_kit::test]
+async fn an_archived_entry_lists_after_the_games_and_its_page_offers_unarchive(cx: &mut TestAppContext) {
+    let (dir, state, window) = open(cx);
+    let core = state.read_with(cx, |state, _| state.core.clone().unwrap());
+    let path = dir.path().join("Night Train v1.2.zip");
+    core.scans.archives.lock().unwrap().push(ArchivedEntry { path, name: "Night Train".into() });
+    core.changed();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("unarchive").is_none());
+        window.click(("archive-row", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("unarchive").is_some());
+        assert!(window.try_find("play").is_none());
+        // Picking a game leaves the archive.
+        window.click(("game-row", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("unarchive").is_none());
+    })
+    .unwrap();
+    assert_eq!(shown(&state, cx), "Ember");
+}
