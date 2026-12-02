@@ -160,7 +160,8 @@ fn unarchive_locked(
             )
         }
         // A copy of a game already in the library (extracted by hand): that game records the
-        // archive instead, and the copy goes, so unarchiving again does not pile up copies.
+        // archive instead, and the copy goes to the Trash, so unarchiving again does not pile up
+        // copies.
         copied = true;
         // One archive per game: an archive it already records stays hidden, and this one is
         // reported so the user can delete it.
@@ -173,19 +174,24 @@ fn unarchive_locked(
         original.source_archive = Some(archive_text.to_string());
         Ok(PathBuf::from(&original.folder))
     });
-    if copied {
-        let _ = fs::remove_dir_all(&folder);
-    }
+    // Only once the original records the archive; a copy that looks the same may still differ.
+    let recorded = match recorded {
+        Ok(original) if copied => crate::library::move_to_trash(&folder).map(|()| original).with_context(|| {
+            format!("{name} holds a copy of a game already in your library, but {folder_text} could not be moved to the Trash.")
+        }),
+        recorded => recorded,
+    };
     super::refresh_archives(core);
     recorded
 }
 
-/// Startup: removes the temporary folders of unarchives a quit or crash cut off. They are
-/// dot-folders, so nothing else would ever show or remove them.
+/// Startup: removes the temporary folders of unarchives and downloads a quit or crash cut off.
+/// They are dot-folders, so nothing else would ever show or remove them.
 pub fn clean_temporary(core: &Aperto) {
     let Some(folder) = core.store.read(|library| library.games_folder.clone()) else { return };
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(".aperto-unarchive-")
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if (name.starts_with(".aperto-unarchive-") || name.starts_with(".aperto-download-"))
             && let Err(error) = fs::remove_dir_all(entry.path())
         {
             log::warn!("Could not remove {}: {error}", entry.path().display());
@@ -220,7 +226,7 @@ fn extract(
         // Links are checked against what is published, which may be one folder inside.
         let source = published_folder(&temporary)?;
         check_links(&source)?;
-        publish(&source, parent, stem(&file_name))
+        publish(&source, parent, stem(&file_name)).context("Aperto could not move the unarchived game into place.")
     });
     let _ = fs::remove_dir_all(&temporary);
     result
@@ -421,8 +427,8 @@ fn published_folder(temporary: &Path) -> Result<PathBuf> {
     })
 }
 
-/// Moves `source` to `name`, `name 2`, … beside the archive, never replacing a folder.
-fn publish(source: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
+/// Moves `source` to `parent/name`, `name 2`, …, never replacing or merging into a folder.
+pub(crate) fn publish(source: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
     let from = CString::new(source.as_os_str().as_bytes())?;
     for number in 1.. {
         let target = parent.join(if number == 1 { name.to_string() } else { format!("{name} {number}") });
@@ -433,7 +439,7 @@ fn publish(source: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
         }
         let error = std::io::Error::last_os_error();
         if error.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(anyhow!(error).context("Aperto could not move the unarchived game into place."));
+            return Err(error.into());
         }
     }
     unreachable!("some name is free")

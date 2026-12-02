@@ -163,8 +163,7 @@ fn fetch(
     let legendary_name =
         (game.site == StoreSite::Epic).then(|| built.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let name = legendary_name.clone().unwrap_or_else(|| folder_name(&game.title));
-    let destination = free_name(games_folder, &name);
-    move_folder(&built, &destination)?;
+    let destination = move_into(&built, games_folder, &name)?;
     // Legendary records the game at `<games folder>/<its folder name>`; with a " 2" suffix that
     // would be another folder, so it is only told when the name is its own.
     if legendary_name.is_some() && destination.file_name() == Some(name.as_ref()) {
@@ -176,7 +175,8 @@ fn fetch(
         library.listed().filter(|item| Path::new(&item.folder).starts_with(&real)).map(|item| item.id.clone()).collect()
     });
     // A copy of a game the library already has (often one the user removed but kept on disk):
-    // that game comes back and the copy goes, so no stray duplicate stays in the games folder.
+    // that game comes back and the copy goes to the Trash, so no stray duplicate stays in the
+    // games folder. It only looks the same, so it stays recoverable.
     let copy =
         report.iter().flat_map(|report| &report.duplicates).find(|copy| Path::new(&copy.folder).starts_with(&real));
     if found.is_empty()
@@ -192,9 +192,18 @@ fn fetch(
                 if removed { "which you removed from your library" } else { "which is already in your library" };
             bail!("{} downloaded to {}, but it looks like {}, {state}.", game.title, destination.display(), copy.of);
         }
-        let _ = fs::remove_dir_all(&destination);
+        // Restored first: a failure keeps the copy, and download_owned reports it.
         if removed {
             crate::library::restore_game(core, &copy.id)?;
+        }
+        if let Err(error) = crate::library::move_to_trash(&destination) {
+            let _ = Command::new("/usr/bin/open").arg("-R").arg(&destination).status();
+            return Err(anyhow!(error).context(format!(
+                "{} downloaded to {}, which holds {}, already in your library, but the copy could not be moved to the Trash.",
+                game.title,
+                destination.display(),
+                copy.of
+            )));
         }
         found.push(copy.id.clone());
     }
@@ -262,26 +271,19 @@ pub fn folder_name(title: &str) -> String {
     if name.is_empty() { "itch.io game".into() } else { name }
 }
 
-/// `dir/name`, or `name 2`, `name 3`, … when taken.
-pub fn free_name(dir: &Path, name: &str) -> PathBuf {
-    let mut destination = dir.join(name);
-    let mut copy = 2;
-    while destination.symlink_metadata().is_ok() {
-        destination = dir.join(format!("{name} {copy}"));
-        copy += 1;
+/// Moves a finished game to `games_folder/name` (or `name 2`, … when taken) and returns where.
+/// On another drive, where a rename cannot reach, it is copied into a hidden folder there first,
+/// so a scan never sees half a game.
+fn move_into(from: &Path, games_folder: &Path, name: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    if fs::metadata(from)?.dev() == fs::metadata(games_folder)?.dev() {
+        return crate::scan::archives::publish(from, games_folder, name);
     }
-    destination
-}
-
-/// Moves a finished game into place; the games folder may be on another drive, where a rename
-/// cannot reach.
-fn move_folder(from: &Path, to: &Path) -> Result<()> {
-    match fs::rename(from, to) {
-        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            run("/usr/bin/ditto", &[from.as_os_str(), to.as_os_str()])
-        }
-        result => Ok(result?),
-    }
+    let hidden = games_folder.join(format!(".aperto-download-{}", uuid::Uuid::new_v4()));
+    let result = run("/usr/bin/ditto", &[from.as_os_str(), hidden.as_os_str()])
+        .and_then(|()| crate::scan::archives::publish(&hidden, games_folder, name));
+    let _ = fs::remove_dir_all(&hidden);
+    result
 }
 
 /// Unpacks a download into `dest` (`ditto` for zip, `hdiutil` for dmg, `tar` for the rest; other
@@ -342,11 +344,14 @@ mod tests {
         assert_eq!(folder_name("  ..Half: Life/2\\Episode\u{7}One  "), "Half Life 2 Episode One");
         assert_eq!(folder_name("..."), "itch.io game");
         assert_eq!(folder_name(&"a".repeat(150)).len(), 100);
+        // An empty folder of the same name is not replaced (a rename would).
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(free_name(dir.path(), "Game"), dir.path().join("Game"));
+        fs::create_dir_all(dir.path().join("staging/game")).unwrap();
         fs::create_dir(dir.path().join("Game")).unwrap();
         fs::write(dir.path().join("Game 2"), "").unwrap();
-        assert_eq!(free_name(dir.path(), "Game"), dir.path().join("Game 3"));
+        let moved = move_into(&dir.path().join("staging/game"), dir.path(), "Game").unwrap();
+        assert_eq!(moved, dir.path().join("Game 3"));
+        assert!(moved.is_dir());
     }
 
     #[test]

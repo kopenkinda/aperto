@@ -223,7 +223,11 @@ fn discover(
     for candidate in found {
         let (root, folder) = (text(&candidate.root), text(&candidate.folder));
         if let Some(existing) = library.games.iter().find(|game| game.root == root || within(&game.root, &folder)) {
-            if existing.removed && options.restore_removed {
+            // Only games in the picked folder; Steam and Applications games are found on every scan.
+            if existing.removed
+                && options.restore_removed
+                && scan_root.as_deref().is_some_and(|top| within(&folder, top))
+            {
                 restored.insert(existing.id.clone());
             }
             continue;
@@ -253,13 +257,17 @@ fn discover(
     }
     // A game whose folder was deleted, listed or removed, is forgotten with Aperto's data for it,
     // so the game downloaded again is added as new rather than hidden as removed. One on a
-    // disconnected drive is kept until the drive is back.
-    let vanished: Vec<&Game> = library.games.iter().filter(|game| deleted(Path::new(&game.folder))).collect();
+    // disconnected drive is kept until the drive is back. Checked again when written, since
+    // "Locate it" may have pointed the game at a new folder meanwhile.
+    let vanished: Vec<&String> =
+        library.games.iter().filter(|game| deleted(Path::new(&game.folder))).map(|game| &game.id).collect();
     mark_custom_icons(core)?;
     fill_windows_icons(core);
-    if !vanished.is_empty() {
-        forget(core, &vanished.iter().map(|game| game.id.clone()).collect::<Vec<_>>())?;
-    }
+    let forgotten = if vanished.is_empty() {
+        Vec::new()
+    } else {
+        forget(core, |game| vanished.contains(&&game.id) && deleted(Path::new(&game.folder)))?
+    };
     if !added.is_empty() || !restored.is_empty() {
         let added = added.clone();
         core.store.update(|state| {
@@ -285,7 +293,12 @@ fn discover(
             .map(|game| game.name.clone())
             .chain(library.games.iter().filter(|game| restored.contains(&game.id)).map(|game| game.name.clone()))
             .collect(),
-        removed: vanished.iter().filter(|game| !game.removed).map(|game| game.name.clone()).collect(),
+        removed: library
+            .games
+            .iter()
+            .filter(|game| !game.removed && forgotten.contains(&game.id))
+            .map(|game| game.name.clone())
+            .collect(),
         duplicates,
         problems,
     })
@@ -495,10 +508,16 @@ pub fn fingerprint(candidate: &Candidate) -> String {
         // MV/MZ editors rewrite `System.json` on every save, so separate releases differ even when
         // their folders carry no version.
         let root = &candidate.root;
+        // Without `name`, which Aperto fills in when it is empty (detect::name_manifest).
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("package.json")).unwrap_or_default()).unwrap_or_default();
+        if let Some(manifest) = manifest.as_object_mut() {
+            manifest.remove("name");
+        }
         serde_json::json!([
             plain(),
             last(root, 4),
-            read(root.join("package.json")),
+            sha256_hex(manifest.to_string().as_bytes()),
             read(root.join("data/System.json")),
             read(root.join("www/data/System.json")),
         ])
@@ -567,6 +586,17 @@ pub(crate) mod tests {
         assert_eq!(report.duplicates, [Duplicate { folder: copy, of: "Moon Road v1.0.4".into(), id }]);
         assert_eq!(scan(&core, &shelf).added, Vec::<String>::new());
         assert_eq!(core.library().games.len(), 4);
+    }
+
+    #[test]
+    fn naming_a_manifest_at_launch_keeps_the_game_recognizable() {
+        let (_dir, _core, base) = open();
+        let game = base.join("Moon Road");
+        write_game(&game, serde_json::json!({"gameTitle": "Moon Road"}));
+        fs::write(game.join("package.json"), r#"{"name":"","main":"index.html"}"#).unwrap();
+        let before = fingerprint(&detect_game(&game).unwrap());
+        detect::name_manifest(&game, "Moon Road v1.0.2").unwrap();
+        assert_eq!(fingerprint(&detect_game(&game).unwrap()), before);
     }
 
     #[test]

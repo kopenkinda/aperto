@@ -182,20 +182,16 @@ pub fn remove(core: &Aperto, id: &str, delete_data: bool, trash_folder: bool) ->
             return crate::windows::crossover::steam_uninstall(core, &game);
         }
         let folder = trash_target(core, &game)?;
-        // NSFileManager, as Electron's shell.trashItem: the default asks Finder through
-        // AppleScript, which needs the "control Finder" permission.
-        use trash::macos::{DeleteMethod, TrashContextExtMacos as _};
-        let mut trash = trash::TrashContext::default();
-        trash.set_delete_method(DeleteMethod::NsFileManager);
         // Browser data can hold saves, so it goes to the Trash too, where it can be put back.
         // It goes first, so a failure never leaves a listed game whose folder is already gone.
         let browser_data = owned_path(&core.data_dir, "browser-data", id)?;
         if browser_data.exists() {
-            trash.delete(&browser_data).context("The game's browser data could not be moved to the Trash.")?;
+            move_to_trash(&browser_data).context("The game's browser data could not be moved to the Trash.")?;
         }
-        trash.delete(&folder).context("The game's folder could not be moved to the Trash.")?;
+        move_to_trash(&folder).context("The game's folder could not be moved to the Trash.")?;
         // Forgotten, so the game downloaded again is added as new rather than hidden as removed.
-        return forget(core, &[id.to_string()]);
+        forget(core, |item| item.id == id)?;
+        return Ok(());
     }
     if delete_data {
         for category in ["browser-data", "browser-data-backups"] {
@@ -206,6 +202,15 @@ pub fn remove(core: &Aperto, id: &str, delete_data: bool, trash_folder: bool) ->
         library.game_mut(id).ok_or_else(|| anyhow!(GONE))?.removed = true;
         Ok(())
     })
+}
+
+/// Moves a file or folder to the Trash through NSFileManager, as Electron's shell.trashItem: the
+/// default asks Finder through AppleScript, which needs the "control Finder" permission.
+pub fn move_to_trash(path: &Path) -> std::result::Result<(), trash::Error> {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos as _};
+    let mut trash = trash::TrashContext::default();
+    trash.set_delete_method(DeleteMethod::NsFileManager);
+    trash.delete(path)
 }
 
 /// Deletes a file or folder; one that is already gone is fine.
@@ -285,20 +290,22 @@ pub fn restore_game(core: &Aperto, id: &str) -> Result<()> {
 pub fn forget_game(core: &Aperto, id: &str) -> Result<()> {
     let _lock = core.lock(id)?;
     if core.store.read(|library| library.game(id).is_some_and(|game| game.removed)) {
-        forget(core, &[id.to_string()])?;
+        forget(core, |game| game.id == id)?;
     }
     Ok(())
 }
 
-/// Drops games, their launches and backups in one write, then deletes their data folders.
-pub fn forget(core: &Aperto, ids: &[String]) -> Result<()> {
-    core.store.update(|library| {
+/// Drops the games `which` picks in the library as it is when written, with their launches and
+/// backups, in one write, then deletes their data folders. Returns their ids.
+pub fn forget(core: &Aperto, which: impl Fn(&model::Game) -> bool) -> Result<Vec<String>> {
+    let ids = core.store.update(|library| {
+        let ids: Vec<String> = library.games.iter().filter(|game| which(game)).map(|game| game.id.clone()).collect();
         library.games.retain(|game| !ids.contains(&game.id));
         library.launches.retain(|launch| !ids.contains(&launch.game_id));
         library.backups.retain(|backup| !ids.contains(&backup.game_id));
-        Ok(())
+        Ok(ids)
     })?;
-    for id in ids {
+    for id in &ids {
         for category in GAME_DATA {
             let removed = owned_path(&core.data_dir, category, id).and_then(|folder| Ok(remove_all(&folder)?));
             if let Err(error) = removed {
@@ -306,7 +313,7 @@ pub fn forget(core: &Aperto, ids: &[String]) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(ids)
 }
 
 /// Startup: forgets games whose folders were deleted and deletes data folders of unknown games.
@@ -317,7 +324,7 @@ pub fn clean_up(core: &Aperto) -> Result<()> {
     let vanished: Vec<String> =
         core.library().games.into_iter().filter(|game| deleted(Path::new(&game.folder))).map(|game| game.id).collect();
     if !vanished.is_empty() {
-        forget(core, &vanished)?;
+        forget(core, |game| vanished.contains(&game.id) && deleted(Path::new(&game.folder)))?;
     }
     // Removed games count as known, so their data stays.
     let known: Vec<String> = core.library().games.into_iter().map(|game| game.id).collect();
