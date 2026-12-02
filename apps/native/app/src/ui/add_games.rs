@@ -4,7 +4,7 @@
 use super::settings::accounts::AccountRow;
 use super::settings::widgets::{self, TaskState};
 use crate::state::AppState;
-use crate::theme::palette;
+use crate::theme::{Type as _, palette};
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::accounts::AccountState;
@@ -21,7 +21,14 @@ use std::collections::HashMap;
 /// Opens Add games in `window` on `store` (else the last or first signed-in store).
 pub fn open(store: Option<StoreSite>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| AddGames::new(store, window, cx));
-    window.open_dialog(cx, move |dialog, window, cx| widgets::shell_dialog(dialog, window, cx).child(view.clone()));
+    let focus = view.read(cx).focus.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        // 896 inside a 1px border: Electron's edge is a ring outside its 896px box.
+        widgets::shell_dialog(dialog, window, cx).centered().close_button(false).w(px(898.)).child(view.clone())
+    });
+    // The dialog itself takes focus, as Electron's does after a click: otherwise the kit focuses
+    // the first button and rings it ("Sign in to Steam").
+    focus.focus(window, cx);
 }
 
 /// The store picked last, kept while the app runs.
@@ -47,6 +54,7 @@ pub struct AddGames {
     scroll: UniformListScrollHandle,
     /// CrossOver ratings by title; `None` while looking up or when unrated.
     ratings: HashMap<String, Option<CrossoverRating>>,
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,7 +70,13 @@ impl AddGames {
         let last = cx.default_global::<LastStore>().0.filter(|store| shown.contains(store));
         let store = store
             .or(last)
-            .or_else(|| shown.iter().copied().find(|store| snapshot.account(*store).is_signed_in()))
+            .or_else(|| {
+                // A store still checking its sign-in counts, so Add games does not open on Steam
+                // for the moment the check takes.
+                shown.iter().copied().find(|store| {
+                    matches!(snapshot.account(*store), AccountState::SignedIn { .. } | AccountState::Checking)
+                })
+            })
             .unwrap_or(StoreSite::Steam);
         let task = cx.new(|_| TaskState::default());
         let query = cx.new(|cx| InputState::new(window, cx));
@@ -91,6 +105,7 @@ impl AddGames {
             query,
             scroll: UniformListScrollHandle::new(),
             ratings: HashMap::new(),
+            focus: cx.focus_handle(),
             _subscriptions,
         };
         this.sync(window, cx);
@@ -201,9 +216,13 @@ impl AddGames {
         None
     }
 
-    fn shown_games(&self, cx: &App) -> Vec<OwnedGame> {
-        let query = self.query.read(cx).value().trim().to_lowercase();
-        self.games.iter().flatten().filter(|game| game.title.to_lowercase().contains(&query)).cloned().collect()
+    /// The owned games the search matches, given `query` from [`Self::query`].
+    fn shown_games<'a>(&'a self, query: &'a str) -> impl Iterator<Item = &'a OwnedGame> {
+        self.games.iter().flatten().filter(move |game| game.title.to_lowercase().contains(query))
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.query.read(cx).value().trim().to_lowercase()
     }
 
     fn render_rows(
@@ -212,20 +231,26 @@ impl AddGames {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let games = self.shown_games(cx);
-        let snapshot = self.state.read(cx).snapshot.clone();
-        let has_folder = snapshot.library.games_folder.is_some();
-        range
-            .filter_map(|index| games.get(index).cloned().map(|game| (index, game)))
+        // Only this batch's rows are copied, not the list or the snapshot.
+        let query = self.query(cx);
+        let games: Vec<OwnedGame> = self.shown_games(&query).skip(range.start).take(range.len()).cloned().collect();
+        let state = self.state.clone();
+        (range.start..)
+            .zip(games)
             .map(|(index, game)| {
                 let theme = cx.theme().clone();
-                let download =
-                    snapshot.store_downloads.iter().find(|item| item.site == game.site && item.game_id == game.game_id);
+                let snapshot = &state.read(cx).snapshot;
+                let has_folder = snapshot.library.games_folder.is_some();
+                let download = snapshot
+                    .store_downloads
+                    .iter()
+                    .find(|item| item.site == game.site && item.game_id == game.game_id)
+                    .map(|download| download.detail.clone());
                 let in_library = game.site.site().is_some_and(|site| {
                     snapshot.library.games.iter().any(|item| item.link(site).is_some_and(|link| link.id == game.page))
                 });
-                let subline = match download {
-                    Some(download) => download.detail.clone(),
+                let subline = match &download {
+                    Some(detail) => detail.clone(),
                     None => std::iter::once(game.author.as_str())
                         .chain(game.platforms.iter().map(|platform| platform.label()))
                         .filter(|part| !part.is_empty())
@@ -250,10 +275,12 @@ impl AddGames {
                                 .small()
                                 .accessibility_label(format!("Stop downloading {}", game.title))
                                 .tooltip("Stop")
+                                .w(px(28.))
+                                .px_0()
                                 .child(
                                     div()
                                         .group_hover(group.clone(), |style| style.hidden())
-                                        .child(Spinner::new().small()),
+                                        .child(Spinner::new().with_size(px(16.))),
                                 )
                                 .child(
                                     div()
@@ -274,7 +301,7 @@ impl AddGames {
                         .items_center()
                         .gap_1()
                         .pr_2()
-                        .text_xs()
+                        .type_xs()
                         .text_color(theme.muted_foreground)
                         .child(Icon::new(Hugeicon::Tick02).size(px(14.)))
                         .child("In library")
@@ -298,7 +325,7 @@ impl AddGames {
                         }))
                         .into_any_element()
                 };
-                let cover = widgets::cover(game.cover.as_deref(), px(48.), px(40.), cx);
+                let cover = super::metadata_dialog::cover(game.cover.as_deref(), 48., 40., cx);
                 div()
                     .id(("owned", index))
                     .h(px(ROW_HEIGHT))
@@ -320,7 +347,7 @@ impl AddGames {
                                     .min_w_0()
                                     .child(div().truncate().font_weight(FontWeight::MEDIUM).child(game.title.clone()))
                                     .child(
-                                        div().truncate().text_xs().text_color(theme.muted_foreground).child(subline),
+                                        div().truncate().type_xs().text_color(theme.muted_foreground).child(subline),
                                     ),
                             )
                             .children(stars)
@@ -353,7 +380,7 @@ impl AddGames {
                     .bg(theme.muted.opacity(0.6))
                     .px_3()
                     .py_2()
-                    .text_xs()
+                    .type_xs()
                     .text_color(theme.muted_foreground)
                     .child(notice)
                     .into_any_element(),
@@ -377,7 +404,8 @@ impl AddGames {
                         .prefix(Icon::new(Hugeicon::Search01).text_color(theme.muted_foreground))
                         .into_any_element(),
                 );
-                let count = self.shown_games(cx).len();
+                let query = self.query(cx);
+                let count = self.shown_games(&query).count();
                 parts.push(
                     div()
                         .flex_1()
@@ -427,22 +455,24 @@ fn stars(index: usize, rating: &CrossoverRating, cx: &App) -> AnyElement {
 impl Render for AddGames {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let snapshot = self.state.read(cx).snapshot.clone();
         let store = self.store;
+        let snapshot = &self.state.read(cx).snapshot;
         let account = snapshot.account(store);
         let signed_in = account.is_signed_in();
-        let mut nav: Vec<AnyElement> = model::shown_stores(&snapshot.library)
+        let has_folder = snapshot.library.games_folder.is_some();
+        let stores: Vec<_> =
+            model::shown_stores(&snapshot.library).into_iter().map(|item| (item, snapshot.account(item))).collect();
+        let mut nav: Vec<AnyElement> = stores
             .into_iter()
-            .map(|item| {
-                let sign_in = matches!(snapshot.account(item), AccountState::SignedOut | AccountState::Expired { .. })
-                    .then(|| {
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(theme.muted_foreground)
-                            .child("Sign in")
-                            .into_any_element()
-                    });
+            .map(|(item, account)| {
+                let sign_in = matches!(account, AccountState::SignedOut | AccountState::Expired { .. }).then(|| {
+                    div()
+                        .type_xs()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(theme.muted_foreground)
+                        .child("Sign in")
+                        .into_any_element()
+                });
                 widgets::nav_item(
                     ("store", item as usize),
                     crate::ui::common::site_logo(item.as_str(), true).size(px(16.)).into_any_element(),
@@ -468,12 +498,14 @@ impl Render for AddGames {
             .on_click(cx.listener(|this, _, window, cx| this.add_from_folder(window, cx)))
             .into_any_element(),
         );
-        let description = if !signed_in {
+        let description = if account == AccountState::Checking {
+            format!("Checking your {} account…", store.label())
+        } else if !signed_in {
             format!("Sign in to {} to add the games you own.", store.label())
         } else if store == StoreSite::Steam {
             "Steam installs the game, the Mac version when there is one; it joins the library when Steam finishes."
                 .into()
-        } else if snapshot.library.games_folder.is_some() {
+        } else if has_folder {
             "Downloads the Mac version when there is one, or else the Windows one, into the games folder.".into()
         } else {
             "Choose a games folder in Settings to download games into.".into()
@@ -497,7 +529,7 @@ impl Render for AddGames {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(if signed_in {
+                    .child(div().type_lg().font_weight(FontWeight::SEMIBOLD).child(if signed_in {
                         format!("Your {} games", store.label())
                     } else {
                         store.label().to_string()
@@ -505,6 +537,25 @@ impl Render for AddGames {
                     .child(widgets::muted(description, cx)),
             )
             .children(body);
-        widgets::nav_shell("Add games", nav, pane.into_any_element(), cx).id("add-games")
+        widgets::nav_shell("Add games", nav, pane.into_any_element(), cx)
+            .id("add-games")
+            .track_focus(&self.focus)
+            .relative()
+            .child(close_button())
     }
+}
+
+/// shadcn's dialog close: a 28px ghost square with a 16px cross, 8px from the corner. The kit's is
+/// 24 with a 14px cross, so the dialog opens with `close_button(false)` and draws this.
+fn close_button() -> Button {
+    Button::new("close")
+        .ghost()
+        .accessibility_label("Close")
+        .absolute()
+        .top_2()
+        .right_2()
+        .size(px(28.))
+        .px_0()
+        .child(crate::ui::common::icon(Hugeicon::Cancel01, 16.))
+        .on_click(|_, window, cx| window.close_dialog(cx))
 }

@@ -2,7 +2,7 @@
 //! The sidebar places it while store downloads run. Owner: ui-settings.
 
 use crate::state::AppState;
-use crate::theme::palette;
+use crate::theme::{Type as _, palette};
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::model::StoreSite;
@@ -42,7 +42,15 @@ pub fn downloads_button(state: &Entity<AppState>, cx: &App) -> AnyElement {
         .p_1()
         .gap_1()
         .trigger(
-            Button::new("downloads-button").ghost().small().tooltip("Downloads").accessibility_label(label).child(ring),
+            // Electron's icon-sm: a 28px square around the 20px ring.
+            Button::new("downloads-button")
+                .ghost()
+                .small()
+                .size(px(28.))
+                .px_0()
+                .tooltip("Downloads")
+                .accessibility_label(label)
+                .child(ring),
         )
         .content(move |_, _, cx| {
             let theme = cx.theme();
@@ -74,7 +82,7 @@ pub fn downloads_button(state: &Entity<AppState>, cx: &App) -> AnyElement {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_xs()
+                                        .type_xs()
                                         .text_color(theme.muted_foreground)
                                         .child(download.detail.clone()),
                                 ),
@@ -83,7 +91,10 @@ pub fn downloads_button(state: &Entity<AppState>, cx: &App) -> AnyElement {
                             Button::new(("stop-download", index))
                                 .ghost()
                                 .small()
-                                .icon(Hugeicon::Cancel01)
+                                .size(px(28.))
+                                .px_0()
+                                // icon-sm keeps Electron's 16px icon; `.icon()` would draw it at 14.
+                                .child(crate::ui::common::icon(Hugeicon::Cancel01, 16.))
                                 .accessibility_label(format!("Stop {}", download.title))
                                 .tooltip(if site == StoreSite::Steam {
                                     "Stop following this install; Steam goes on installing it"
@@ -107,7 +118,7 @@ pub fn downloads_button(state: &Entity<AppState>, cx: &App) -> AnyElement {
                         .px_2()
                         .pt(px(6.))
                         .pb_1()
-                        .text_xs()
+                        .type_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
                         .child("Downloads"),

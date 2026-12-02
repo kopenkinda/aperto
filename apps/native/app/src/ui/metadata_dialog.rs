@@ -3,6 +3,7 @@
 
 use super::settings::widgets::{self, TaskState, count};
 use crate::state::AppState;
+use crate::theme::Type as _;
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::meta::linking::{self, ApplyMetadata, MetadataMatch};
@@ -23,7 +24,15 @@ pub fn open(game_id: String, site: Site, window: &mut Window, cx: &mut App) {
     let Some(game) = AppState::global(cx).read(cx).snapshot.game(&game_id).cloned() else { return };
     let view = cx.new(|cx| LinkDialog::new(game, site, window, cx));
     window.open_dialog(cx, move |dialog, _, cx| {
-        dialog.w(px(576.)).p_0().rounded(px(14.)).bg(cx.theme().popover).child(view.clone())
+        // 576 inside a 1px border: Electron's edge is a ring outside its 576px box.
+        dialog
+            .centered()
+            .close_button(false)
+            .w(px(578.))
+            .p_0()
+            .rounded(px(14.))
+            .bg(cx.theme().popover)
+            .child(view.clone())
     });
 }
 
@@ -206,7 +215,7 @@ impl LinkDialog {
     fn match_row(&self, index: usize, item: &MetadataMatch, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let selected = self.selected.as_ref().is_some_and(|choice| choice.site == item.site && choice.id == item.id);
-        let cover = widgets::cover(item.cover.as_deref(), px(64.), px(40.), cx);
+        let cover = cover(item.cover.as_deref(), 64., 40., cx);
         let choice = item.clone();
         div()
             .id(("match", index))
@@ -228,7 +237,7 @@ impl LinkDialog {
                     .child(div().truncate().font_weight(FontWeight::MEDIUM).child(item.title.clone()))
                     .when(!item.detail.is_empty() && item.site != Site::Steam, |column| {
                         column.child(
-                            div().truncate().text_xs().text_color(theme.muted_foreground).child(item.detail.clone()),
+                            div().truncate().type_xs().text_color(theme.muted_foreground).child(item.detail.clone()),
                         )
                     }),
             )
@@ -266,7 +275,7 @@ impl Render for LinkDialog {
                 .flex()
                 .items_baseline()
                 .justify_between()
-                .text_xs()
+                .type_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.muted_foreground)
                 .child(format!("Tags on {}", choice.site.label()))
@@ -354,7 +363,7 @@ impl Render for LinkDialog {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_xs()
+                        .type_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
                         .child(Checkbox::new("use-banner").checked(self.use_banner).on_click(cx.listener(
@@ -407,6 +416,7 @@ impl Render for LinkDialog {
             format!("Pick the game on {site}, then choose which of its tags to add and whether to use its banner.");
         div()
             .id("link-dialog")
+            .relative()
             .flex()
             .flex_col()
             .text_sm()
@@ -420,11 +430,11 @@ impl Render for LinkDialog {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
-                            .pr_8()
+                            .gap_2()
                             .child(
                                 div()
                                     .text_base()
+                                    .line_height(relative(1.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(format!("Link {} on {site}", game.name)),
                             )
@@ -442,5 +452,39 @@ impl Render for LinkDialog {
                     .children(banner),
             )
             .child(footer)
+            .child(close_button())
     }
+}
+
+/// A list cover `w` by `h` that fills its tile, as Electron's `object-cover`. `widgets::cover`
+/// crops its thumbnail to a square first, which zooms into a wide tile.
+pub(super) fn cover(url: Option<&str>, w: f32, h: f32, cx: &mut App) -> AnyElement {
+    let tile = div().w(px(w)).h(px(h)).flex_shrink_0().rounded(px(4.)).overflow_hidden().bg(cx.theme().muted);
+    let (Some(url), Some(file)) = (url, url.and_then(|url| widgets::remote_image(url, cx))) else {
+        return tile.into_any_element();
+    };
+    // A Retina-sized copy, since GPUI keeps every decoded image and store art can be 2560 px wide.
+    let (width, height) = (2. * w, 2. * h);
+    let href = file.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><!-- {} --><image href="{href}" width="{width}" height="{height}" preserveAspectRatio="xMidYMid slice"/></svg>"#,
+        url.replace("--", "")
+    );
+    tile.child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))).size_full())
+        .into_any_element()
+}
+
+/// shadcn's dialog close: a 28px ghost square with a 16px cross, 8px from the corner. The kit's is
+/// 24 with a 14px cross, so the dialog opens with `close_button(false)` and draws this.
+fn close_button() -> Button {
+    Button::new("close")
+        .ghost()
+        .accessibility_label("Close")
+        .absolute()
+        .top_2()
+        .right_2()
+        .size(px(28.))
+        .px_0()
+        .child(crate::ui::common::icon(Hugeicon::Cancel01, 16.))
+        .on_click(|_, window, cx| window.close_dialog(cx))
 }
