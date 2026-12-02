@@ -249,7 +249,13 @@ impl Store {
         let value = change(&mut next)?;
         // Both take effect only once the write succeeded: until then the current library still
         // shows the files they would replace or remove.
-        let (unused, pending) = self.store_images(&inner.library, &mut next);
+        let (unused, pending, failed) = self.store_images(&inner.library, &mut next);
+        if failed {
+            for (temporary, _) in pending {
+                let _ = fs::remove_file(temporary);
+            }
+            bail!("Aperto could not save the picture. Check that the game's folder can be written to.");
+        }
         let text = model::encode(&next);
         let unchanged = || {
             if !matches!(read_if_present(&self.file), Ok(text) if text == on_disk) {
@@ -335,9 +341,9 @@ impl Store {
     /// changed; returns the files of `previous` that `next` no longer uses, and the new display
     /// files as `(temporary, file)`: written beside their place, since a replacement usually has
     /// the same path as the file the current library shows. An image that cannot be written, as
-    /// on a read-only drive, stays inline.
-    fn store_images(&self, previous: &Library, next: &mut Library) -> (Vec<PathBuf>, Vec<(PathBuf, PathBuf)>) {
-        let (mut unused, mut pending) = (Vec::new(), Vec::new());
+    /// on a read-only drive, is never kept inline (it would bloat library.json): true is returned.
+    fn store_images(&self, previous: &Library, next: &mut Library) -> (Vec<PathBuf>, Vec<(PathBuf, PathBuf)>, bool) {
+        let (mut unused, mut pending, mut failed) = (Vec::new(), Vec::new(), false);
         for game in &mut next.games {
             let old = previous.game(&game.id);
             for slot in Slot::ALL {
@@ -351,20 +357,31 @@ impl Store {
                     .as_deref()
                     .and_then(|image| INLINE_IMAGE.captures(image).map(|c| (c[0].len(), c[1].to_string())));
                 if let (Some(image), Some((prefix, kind))) = (&image, inline) {
-                    let Ok(data) = base64::engine::general_purpose::STANDARD.decode(&image[prefix..]) else { continue };
                     let ext = if kind == "jpeg" { "jpg" } else { kind.as_str() };
-                    let address = image_address(&game.id, slot, ext, &data);
-                    let Some(file) = image_file(&address, game, &self.dir) else { continue };
-                    let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    let temporary = file.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
-                    if atomic_write(&temporary, &data, 0o644, None).is_err() {
-                        continue;
+                    let staged =
+                        base64::engine::general_purpose::STANDARD.decode(&image[prefix..]).ok().and_then(|data| {
+                            let address = image_address(&game.id, slot, ext, &data);
+                            let file = image_file(&address, game, &self.dir)?;
+                            let name = file.file_name().unwrap_or_default().to_string_lossy();
+                            let temporary = file.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
+                            atomic_write(&temporary, &data, 0o644, None).ok()?;
+                            Some((address, file, temporary))
+                        });
+                    match staged {
+                        Some((address, file, temporary)) => {
+                            if let Some(from) = from.filter(|from| *from != file) {
+                                unused.push(from);
+                            }
+                            pending.push((temporary, file));
+                            game.set_image(slot, Some(address));
+                        }
+                        // An inline image the library already held (an old version's) stays as is.
+                        None if was.as_deref() == Some(image.as_str()) => {}
+                        None => {
+                            game.set_image(slot, was.clone());
+                            failed = true;
+                        }
                     }
-                    if let Some(from) = from.filter(|from| *from != file) {
-                        unused.push(from);
-                    }
-                    pending.push((temporary, file));
-                    game.set_image(slot, Some(address));
                 } else if let Some(from) = from {
                     let to = image.as_deref().and_then(|image| image_file(image, game, &self.dir));
                     if image.is_some() && image == was {
@@ -383,7 +400,7 @@ impl Store {
                 }
             }
         }
-        (unused, pending)
+        (unused, pending, failed)
     }
 }
 
@@ -582,6 +599,18 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(fs::read(&file).unwrap(), b"other");
         assert_eq!(fs::read_dir(folder.join(".aperto")).unwrap().count(), 1, "no temporary file left");
+        // A picture that cannot be written fails the change instead of landing in library.json.
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(folder.join(".aperto"), fs::Permissions::from_mode(0o555)).unwrap();
+        let shown = store.library().games[0].artwork.clone();
+        let unwritable = store.update(|library| {
+            library.games[0].artwork = Some(inline_image(b"read-only", "png"));
+            Ok(())
+        });
+        fs::set_permissions(folder.join(".aperto"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(unwritable.is_err());
+        assert_eq!(store.library().games[0].artwork, shown);
+        assert!(!fs::read_to_string(store.file()).unwrap().contains("base64"));
         store
             .update(|library| {
                 library.games[0].artwork = None;
