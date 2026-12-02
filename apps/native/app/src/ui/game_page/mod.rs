@@ -16,11 +16,11 @@ use super::common::{self, Picker};
 use super::sidebar::{self, Sidebar};
 use super::tag_editor::{TagEditor, TagsChanged};
 use crate::state::AppState;
+use crate::ui::common::Hugeicon;
 use aperto_core::meta::plugins::PluginList;
 use aperto_core::model::{self, Engine, Game, Kind, Place, PlaceApp, Slot};
 use aperto_core::windows::rating::CrossoverRating;
 use aperto_core::{Aperto, Snapshot};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -762,7 +762,11 @@ impl GamePage {
                     .primary()
                     .large()
                     .h_9()
-                    .map(|button| if scanning { button.child(Spinner::new()) } else { button.icon(Lucide::FolderOpen) })
+                    .map(
+                        |button| {
+                            if scanning { button.child(Spinner::new()) } else { button.icon(Hugeicon::FolderOpen) }
+                        },
+                    )
                     .label(label)
                     .disabled(sidebar_busy || scanning)
                     .on_click(move |_, _, cx| {

@@ -4,10 +4,10 @@
 use super::Settings;
 use super::common::{self, Choice, Groups};
 use super::widgets::{self, count};
+use crate::ui::common::Hugeicon;
 use aperto_core::launch::components::{Component, ComponentKind};
 use aperto_core::launch::nwjs;
 use aperto_core::model::{self, Kind};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::spinner::Spinner;
@@ -35,7 +35,7 @@ impl Settings {
                 Button::new(("update-runtime", index))
                     .outline()
                     .small()
-                    .icon(IconName::ArrowUp)
+                    .icon(Hugeicon::ArrowUp02)
                     .label(format!("Update {} to {newest}", if users == 1 { "game" } else { "games" }))
                     .tooltip(format!(
                         "Switch {whom} to NW.js {newest}. This version stays installed, so a game can go back to it."
@@ -111,7 +111,7 @@ impl Settings {
         let install = if self.releases.is_empty() {
             Button::new("load-releases")
                 .outline()
-                .icon(IconName::Download)
+                .icon(Hugeicon::Download04)
                 .loading(self.loading_releases)
                 .label(if installed.is_empty() { "Install NW.js" } else { "Install another version" })
                 .disabled(busy)
@@ -126,7 +126,7 @@ impl Settings {
                 .child(
                     Button::new("install-runtime")
                         .primary()
-                        .icon(IconName::Download)
+                        .icon(Hugeicon::Download04)
                         .label("Install")
                         .disabled(busy || chosen.is_none() || already)
                         .on_click(cx.listener(move |this, _, _, cx| {

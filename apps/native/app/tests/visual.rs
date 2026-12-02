@@ -7,6 +7,8 @@
 //! cargo test -p aperto --test visual -- --ignored
 //! ```
 //!
+//! `VISUAL_STATES=main-nwjs,agent-menu` captures only those states.
+//!
 //! Each state opens a fresh copy of the fixture library (`.scratch/visual/fixture/make-run.sh`) as
 //! `APERTO_DATA_DIR`, with `HOME` at an empty folder so the startup scan cannot reach the owner's
 //! CrossOver bottles or Steam. PNGs go to `$VISUAL_OUT` (default `.scratch/visual/shots/native`);
@@ -63,8 +65,13 @@ fn capture_every_state() {
     // SAFETY: set before any app or core thread of this test exists.
     unsafe { std::env::set_var("HOME", &home) };
 
+    let only = std::env::var("VISUAL_STATES").unwrap_or_default();
+    let only: Vec<&str> = only.split(',').map(str::trim).filter(|name| !name.is_empty()).collect();
     let mut failed = Vec::new();
     let mut shoot = |name: &str, steps: &dyn Fn(&mut Session) -> Option<String>| {
+        if !only.is_empty() && !only.contains(&name) {
+            return;
+        }
         if let Err(error) = shot(&visual, &out, name, steps) {
             failed.push(format!("{name}: {error}"));
         }
@@ -297,7 +304,7 @@ impl Session {
         let text_system = TEXT_SYSTEM.get().expect("the Mac text system").clone();
         let mut cx = HeadlessAppContext::with_platform(
             text_system,
-            Arc::new(gpui_kit::assets::AllAssets),
+            Arc::new(aperto_app::ui::common::Assets),
             gpui_kit::platform::current_headless_renderer,
         );
         let state = cx.update(|cx| {

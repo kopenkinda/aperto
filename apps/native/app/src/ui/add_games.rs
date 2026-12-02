@@ -5,11 +5,11 @@ use super::settings::accounts::AccountRow;
 use super::settings::widgets::{self, TaskState};
 use crate::state::AppState;
 use crate::theme::palette;
+use crate::ui::common::Hugeicon;
 use aperto_core::accounts::AccountState;
 use aperto_core::model::{self, StoreSite};
 use aperto_core::stores::{self, OwnedGame, Platform};
 use aperto_core::windows::rating::CrossoverRating;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
@@ -258,7 +258,7 @@ impl AddGames {
                                     div()
                                         .hidden()
                                         .group_hover(group, |style| style.flex())
-                                        .child(Icon::new(IconName::X).size(px(16.))),
+                                        .child(Icon::new(Hugeicon::Cancel01).size(px(16.))),
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(core) = &this.state.read(cx).core {
@@ -275,7 +275,7 @@ impl AddGames {
                         .pr_2()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(Icon::new(IconName::Check).size(px(14.)))
+                        .child(Icon::new(Hugeicon::Tick02).size(px(14.)))
                         .child("In library")
                         .into_any_element()
                 } else {
@@ -283,7 +283,7 @@ impl AddGames {
                     Button::new(("download", index))
                         .outline()
                         .small()
-                        .icon(IconName::Download)
+                        .icon(Hugeicon::Download04)
                         .label(if site == StoreSite::Steam { "Install" } else { "Download" })
                         .disabled(site != StoreSite::Steam && !has_folder)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -373,7 +373,7 @@ impl AddGames {
                     Input::new(&self.query)
                         .id("search-owned")
                         .aria_label(format!("Search your {name} games"))
-                        .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                        .prefix(Icon::new(Hugeicon::Search01).text_color(theme.muted_foreground))
                         .into_any_element(),
                 );
                 let count = self.shown_games(cx).len();
@@ -412,7 +412,7 @@ fn stars(index: usize, rating: &CrossoverRating, cx: &App) -> AnyElement {
         .hover(|style| style.opacity(0.8))
         .children((1..=5).map(|star| {
             let filled = star <= rating.stars;
-            Icon::new(if filled { IconName::StarFill } else { IconName::Star }).size(px(12.)).text_color(if filled {
+            Icon::new(if filled { Hugeicon::StarFilled } else { Hugeicon::Star }).size(px(12.)).text_color(if filled {
                 palette::amber_400()
             } else {
                 muted
@@ -457,7 +457,7 @@ impl Render for AddGames {
         nav.push(
             widgets::nav_item(
                 "from-folder",
-                widgets::nav_icon(IconName::FolderPlus, cx),
+                widgets::nav_icon(Hugeicon::FolderAdd, cx),
                 "From a folder…",
                 None,
                 false,

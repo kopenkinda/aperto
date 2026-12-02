@@ -5,9 +5,9 @@
 use super::{DeleteMode, GamePage, Plugins};
 use crate::theme::tokens;
 use crate::ui::common;
+use crate::ui::common::Hugeicon;
 use aperto_core::meta::artwork::ArtworkSource;
 use aperto_core::model::{self, Kind, Slot};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -83,7 +83,7 @@ impl GamePage {
                             Button::new("artwork-file")
                                 .outline()
                                 .mr_auto()
-                                .icon(Lucide::FolderOpen)
+                                .icon(Hugeicon::FolderOpen)
                                 .label("Choose file…")
                                 .disabled(busy)
                                 .on_click(move |_, window, cx| {

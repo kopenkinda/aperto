@@ -3,9 +3,9 @@
 //! agent logos, remote images, and copy helpers.
 
 use crate::state::AppState;
+use crate::ui::common::Hugeicon;
 use aperto_core::model::Site;
 use aperto_core::{Aperto, Result};
-use gpui_kit::assets::IconName;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
@@ -173,7 +173,7 @@ pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
 /// Electron `Alert`: rounded box with an optional title; `destructive` colors the text.
 pub fn alert(
     id: impl Into<ElementId>,
-    icon: Option<IconName>,
+    icon: Option<Hugeicon>,
     title: Option<&'static str>,
     description: impl Into<SharedString>,
     destructive: bool,
@@ -341,8 +341,8 @@ pub fn nav_item(
         .children(trailing)
 }
 
-/// A muted Lucide icon at 16px, as nav items use.
-pub fn nav_icon(icon: IconName, cx: &App) -> AnyElement {
+/// A muted Hugeicon at 16px, as nav items use.
+pub fn nav_icon(icon: Hugeicon, cx: &App) -> AnyElement {
     Icon::new(icon).size(px(16.)).text_color(cx.theme().muted_foreground).into_any_element()
 }
 

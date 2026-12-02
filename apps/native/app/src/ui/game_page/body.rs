@@ -4,9 +4,9 @@ use super::header::menu_option;
 use super::{GamePage, Plugins, Toggle, playable};
 use crate::theme::{palette, tokens};
 use crate::ui::common;
+use crate::ui::common::Hugeicon;
 use aperto_core::model::{self, Game, Kind, Launch, Outcome, Site};
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, Textarea};
@@ -102,7 +102,7 @@ impl GamePage {
             );
             let description = div().flex().flex_col().child(text).child(link).into_any_element();
             alerts.push(
-                common::alert(false, Some(Lucide::CircleArrowUp), Some("Update available"), Some(description), cx)
+                common::alert(false, Some(Hugeicon::CircleArrowUp01), Some("Update available"), Some(description), cx)
                     .into_any_element(),
             );
         }
@@ -188,7 +188,7 @@ impl GamePage {
                                 .w_6()
                                 .rounded_l_none()
                                 .border_l_0()
-                                .icon(Lucide::ChevronDown)
+                                .icon(Hugeicon::ArrowDown01)
                                 .accessibility_label("Ask another coding agent")
                                 .tooltip("Ask another coding agent"),
                         )
@@ -579,7 +579,7 @@ impl GamePage {
                 .children(card)
                 .when(none, |this| this.child(div().text_color(muted).child("This game has no plugins.")))
                 .when(!game_plugins.is_empty(), |this| {
-                    this.child(Input::new(&self.plugin_search).id("plugin-search").prefix(common::icon(Lucide::Search, 16.).text_color(muted)))
+                    this.child(Input::new(&self.plugin_search).id("plugin-search").prefix(common::icon(Hugeicon::Search01, 16.).text_color(muted)))
                 })
                 .when(no_match, |this| this.child(div().text_color(muted).child(format!("No plugins match “{typed}”."))))
                 .when(!rows.is_empty(), |this| {
@@ -597,7 +597,7 @@ impl GamePage {
                             .child(
                                 Button::new("restore-plugins")
                                     .outline()
-                                    .icon(Lucide::Undo2)
+                                    .icon(Hugeicon::Undo02)
                                     .label("Restore original")
                                     .disabled(busy || running)
                                     .on_click(cx.listener(|this, _, window, cx| this.open_restore_plugins(window, cx))),
@@ -765,7 +765,7 @@ impl GamePage {
                                     .outline()
                                     .small()
                                     .flex_1()
-                                    .icon(Lucide::ExternalLink)
+                                    .icon(Hugeicon::LinkSquare02)
                                     .label("Open")
                                     .on_click(action(|this, _, site, window, cx| this.open_source(site, window, cx))),
                             )
@@ -803,10 +803,10 @@ impl GamePage {
         let open = self.expanded.contains(&launch.id);
         let failed = launch.outcome == Outcome::Failed;
         let icon = match launch.outcome {
-            Outcome::Running | Outcome::Ended => Lucide::Play,
-            Outcome::Stopped => Lucide::Square,
-            Outcome::Interrupted => Lucide::CircleAlert,
-            Outcome::Failed => Lucide::CircleX,
+            Outcome::Running | Outcome::Ended => Hugeicon::Play,
+            Outcome::Stopped => Hugeicon::Stop,
+            Outcome::Interrupted => Hugeicon::AlertCircle,
+            Outcome::Failed => Hugeicon::CancelCircle,
         };
         let color = if failed { tokens::destructive() } else { theme.muted_foreground };
         let hover = if failed { tokens::destructive() } else { theme.foreground };
@@ -841,7 +841,7 @@ impl GamePage {
                             .child(started),
                     )
                     .child(
-                        common::icon(Lucide::ChevronRight, 16.)
+                        common::icon(Hugeicon::ArrowRight01, 16.)
                             .when(open, |icon| icon.rotate(radians(std::f32::consts::FRAC_PI_2))),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {

@@ -23,7 +23,7 @@ fn main() {
     // Links arrive before `run` has an App. The channel holds them until the library is open
     // (Electron's pendingLinks).
     let (url_tx, mut url_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    let app = gpui_kit::application().with_assets(aperto_app::ui::common::Assets);
     app.on_open_urls(move |urls| {
         let _ = url_tx.unbounded_send(urls);
     })

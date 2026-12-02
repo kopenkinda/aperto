@@ -3,11 +3,12 @@
 
 use crate::theme::{self, tokens};
 use aperto_core::model::{Game, Place, PlaceApp, Slot, TagColor};
-use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::assets::IconNamed;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::select::{SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath};
 use gpui_kit::{prelude::*, *};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -100,7 +101,7 @@ pub fn switch_row(switch: impl IntoElement) -> Div {
 /// shadcn Alert: bordered card box with an optional icon, title and description.
 pub fn alert(
     destructive: bool,
-    icon: Option<Lucide>,
+    icon: Option<Hugeicon>,
     title: Option<&'static str>,
     description: Option<AnyElement>,
     cx: &App,
@@ -169,32 +170,124 @@ pub fn tabular() -> FontFeatures {
     TNUM.clone()
 }
 
-/// A Lucide icon at `size` px.
-pub fn icon(name: Lucide, size: f32) -> Icon {
+/// A Hugeicon at `size` px.
+pub fn icon(name: Hugeicon, size: f32) -> Icon {
     Icon::new(name).size(px(size))
 }
 
+/// The Hugeicons the Electron app draws, written to `assets/icons/hugeicons` by
+/// `scripts/hugeicons.mjs`, named as in Electron (`Cancel01` is `Cancel01Icon`).
+macro_rules! hugeicons {
+    ($($name:ident = $file:literal,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Hugeicon { $($name,)* }
+
+        impl IconNamed for Hugeicon {
+            fn path(self) -> SharedString {
+                match self { $(Self::$name => concat!("icons/hugeicons/", $file, ".svg"),)* }.into()
+            }
+        }
+
+        fn hugeicon_svg(file: &str) -> Option<&'static [u8]> {
+            match file {
+                $($file => Some(include_bytes!(concat!("../../assets/icons/hugeicons/", $file, ".svg"))),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+hugeicons! {
+    AiProgramming = "ai-programming",
+    Alert02 = "alert-02",
+    AlertCircle = "alert-circle",
+    Archive = "archive",
+    ArrowDown01 = "arrow-down-01",
+    ArrowRight01 = "arrow-right-01",
+    ArrowUp01 = "arrow-up-01",
+    ArrowUp02 = "arrow-up-02",
+    ArrowUpDown = "arrow-up-down",
+    Cancel01 = "cancel-01",
+    CancelCircle = "cancel-circle",
+    CircleArrowUp01 = "circle-arrow-up-01",
+    CommandLine = "command-line",
+    Computer = "computer",
+    ComputerTerminal01 = "computer-terminal-01",
+    Cpu = "cpu",
+    DashboardSquareAdd = "dashboard-square-add",
+    Delete02 = "delete-02",
+    Download04 = "download-04",
+    FilterHorizontal = "filter-horizontal",
+    FolderAdd = "folder-add",
+    FolderOpen = "folder-open",
+    Image01 = "image-01",
+    Library = "library",
+    Link01 = "link-01",
+    LinkSquare02 = "link-square-02",
+    Loading03 = "loading-03",
+    MinusSign = "minus-sign",
+    MoreHorizontal = "more-horizontal",
+    Play = "play",
+    PlayFilled = "play-filled",
+    PlusSign = "plus-sign",
+    Refresh = "refresh",
+    Search01 = "search-01",
+    Settings02 = "settings-02",
+    Sparkles = "sparkles",
+    Star = "star",
+    StarFilled = "star-filled",
+    Stop = "stop",
+    StopFilled = "stop-filled",
+    Tag01 = "tag-01",
+    Tick02 = "tick-02",
+    Unavailable = "unavailable",
+    Undo02 = "undo-02",
+    UserCircle = "user-circle",
+}
+
+/// The Lucide icons gpui-kit's components draw (select chevron, dialog close, checkbox tick,
+/// spinner...), redrawn as the Hugeicon Electron uses in the same place.
+const KIT_ICONS: &[(&str, &str)] = &[
+    ("check", "tick-02"),
+    ("chevron-down", "arrow-down-01"),
+    ("chevron-right", "arrow-right-01"),
+    ("chevron-up", "arrow-up-01"),
+    ("circle-x", "cancel-circle"),
+    ("close", "cancel-01"),
+    ("external-link", "link-square-02"),
+    ("loader", "loading-03"),
+    ("minus", "minus-sign"),
+    ("plus", "plus-sign"),
+    ("search", "search-01"),
+    ("triangle-alert", "alert-02"),
+];
+
+/// The app's assets: the Hugeicons, also at the kit's Lucide paths above, then gpui-kit's
+/// own icons for the rest.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        let name = path.strip_prefix("icons/").and_then(|name| name.strip_suffix(".svg")).unwrap_or_default();
+        let file = name
+            .strip_prefix("hugeicons/")
+            .or_else(|| KIT_ICONS.iter().find(|(lucide, _)| *lucide == name).map(|(_, file)| *file));
+        match file.and_then(hugeicon_svg) {
+            Some(svg) => Ok(Some(Cow::Borrowed(svg))),
+            None => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}
+
 const APERTO_MARK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="270 182 500 680"><path d="M302 792V330A66 66 0 0 1 368 264H524A66 66 0 0 1 590 330V792" fill="none" stroke="black" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/><path fill-rule="evenodd" d="M632 262C632 252 638 244 647 240L718 209C732 203 748 213 748 228V828C748 843 732 853 718 847L647 816C638 812 632 804 632 794Z M682 528a16 16 0 1 0 32 0a16 16 0 1 0 -32 0Z"/><path d="M388 446V638L520 542Z" stroke="black" stroke-width="28" stroke-linejoin="round"/></svg>"#;
-const PLAY_FILLED: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 4.6v14.8a1 1 0 0 0 1.5.86l12.4-7.4a1 1 0 0 0 0-1.72L7.5 3.74A1 1 0 0 0 6 4.6z"/></svg>"#;
-const STOP_FILLED: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>"#;
-const STAR_FILLED: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" stroke="black" stroke-width="2" stroke-linejoin="round"/></svg>"#;
 
 /// The app glyph, in the current text color unless colored.
 pub fn aperto_mark(size: f32) -> Icon {
     Icon::default().data(APERTO_MARK.as_bytes()).size(px(size))
-}
-
-/// Filled Play / Stop (the Play button) and Star (favorites).
-pub fn play_filled(size: f32) -> Icon {
-    Icon::default().data(PLAY_FILLED.as_bytes()).size(px(size))
-}
-
-pub fn stop_filled(size: f32) -> Icon {
-    Icon::default().data(STOP_FILLED.as_bytes()).size(px(size))
-}
-
-pub fn star_filled(size: f32) -> Icon {
-    Icon::default().data(STAR_FILLED.as_bytes()).size(px(size))
 }
 
 fn embedded(format: ImageFormat, bytes: &[u8]) -> Arc<Image> {
@@ -243,7 +336,7 @@ pub fn agent_logo(id: &str, size: f32) -> AnyElement {
         Some((_, logo)) => {
             img(logo.clone()).size(px(size)).flex_shrink_0().object_fit(ObjectFit::Contain).into_any_element()
         }
-        None => icon(Lucide::Bot, size).into_any_element(),
+        None => icon(Hugeicon::AiProgramming, size).into_any_element(),
     }
 }
 

@@ -3,9 +3,9 @@
 
 use super::{common, game_page::GamePage, sidebar::Sidebar};
 use crate::state::AppState;
+use crate::ui::common::Hugeicon;
 use aperto_core::model::Slot;
 use aperto_core::scan::ScanReport;
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -265,11 +265,9 @@ fn visible_scan(scan: &ScanReport) -> bool {
 
 /// The X at a toast's top right.
 fn dismiss(id: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
-    div()
-        .absolute()
-        .top_2()
-        .right_2()
-        .child(Button::new(id).ghost().xsmall().icon(Lucide::X).accessibility_label("Dismiss").on_click(on_click))
+    div().absolute().top_2().right_2().child(
+        Button::new(id).ghost().xsmall().icon(Hugeicon::Cancel01).accessibility_label("Dismiss").on_click(on_click),
+    )
 }
 
 impl Render for MainWindow {

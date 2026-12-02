@@ -10,9 +10,9 @@
 use super::common;
 use crate::state::AppState;
 use crate::theme;
+use crate::ui::common::Hugeicon;
 use aperto_core::model::{self, Library};
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -189,12 +189,14 @@ impl TagEditor {
                     .when(self.active == Some(index), |row| row.bg(theme.accent).text_color(theme.accent_foreground))
                     .map(|row| {
                         if new {
-                            row.child(common::icon(Lucide::Plus, 14.).text_color(theme.muted_foreground))
+                            row.child(common::icon(Hugeicon::PlusSign, 14.).text_color(theme.muted_foreground))
                                 .child(format!("Add “{tag}”"))
                         } else {
                             row.child(common::tag_dot(library.tag_color(tag), cx))
                                 .child(div().flex_1().min_w_0().truncate().child(tag.clone()))
-                                .when(on, |row| row.child(common::icon(Lucide::Check, 14.).text_color(theme.primary)))
+                                .when(on, |row| {
+                                    row.child(common::icon(Hugeicon::Tick02, 14.).text_color(theme.primary))
+                                })
                         }
                     })
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -337,7 +339,7 @@ impl Render for TagEditor {
                                 .child(format!("+{hidden}")),
                         )
                     })
-                    .child(common::icon(Lucide::ChevronDown, 16.).text_color(muted)),
+                    .child(common::icon(Hugeicon::ArrowDown01, 16.).text_color(muted)),
             );
         let query = self.query.clone();
         let focus = query.read(cx).focus_handle(cx);

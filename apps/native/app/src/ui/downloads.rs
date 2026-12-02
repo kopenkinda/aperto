@@ -3,8 +3,8 @@
 
 use crate::state::AppState;
 use crate::theme::palette;
+use crate::ui::common::Hugeicon;
 use aperto_core::model::StoreSite;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::{Progress, ProgressCircle};
@@ -33,7 +33,7 @@ pub fn downloads_button(state: &Entity<AppState>, cx: &App) -> AnyElement {
         .color(palette::blue_500())
         .value((progress * 100.) as f32)
         .loading(!known)
-        .child(Icon::new(IconName::Download).size(px(12.)));
+        .child(Icon::new(Hugeicon::Download04).size(px(12.)));
     let state = state.clone();
     Popover::new("downloads")
         .anchor(Anchor::BottomRight)
@@ -82,7 +82,7 @@ pub fn downloads_button(state: &Entity<AppState>, cx: &App) -> AnyElement {
                             Button::new(("stop-download", index))
                                 .ghost()
                                 .small()
-                                .icon(IconName::X)
+                                .icon(Hugeicon::Cancel01)
                                 .accessibility_label(format!("Stop {}", download.title))
                                 .tooltip(if site == StoreSite::Steam {
                                     "Stop following this install; Steam goes on installing it"

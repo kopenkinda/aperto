@@ -8,12 +8,12 @@ use super::game_page::{DeleteMode, GamePage, playable};
 use super::{common, downloads};
 use crate::state::AppState;
 use crate::theme::{palette, tokens};
+use crate::ui::common::Hugeicon;
 use aperto_core::launch::Via;
 use aperto_core::model::{self, Filters, Kind, Sort, SortOrder, Status};
 use aperto_core::scan::archives::ArchivedEntry;
 use aperto_core::{Aperto, Snapshot};
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -387,7 +387,7 @@ impl Sidebar {
                 row.child(
                     div()
                         .id("update")
-                        .child(common::icon(Lucide::CircleArrowUp, 14.).text_color(palette::blue_500()))
+                        .child(common::icon(Hugeicon::CircleArrowUp01, 14.).text_color(palette::blue_500()))
                         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)),
                 )
             })
@@ -435,7 +435,7 @@ impl Sidebar {
                     .hover(|style| style.bg(theme.secondary.opacity(0.7)))
                     .children(dot)
                     .child(chip.label)
-                    .child(common::icon(Lucide::X, 12.).text_color(theme.muted_foreground))
+                    .child(common::icon(Hugeicon::Cancel01, 12.).text_color(theme.muted_foreground))
                     .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let without = without.clone();
@@ -462,7 +462,7 @@ impl Sidebar {
                             .child(
                                 Input::new(&self.search)
                                     .id("search")
-                                    .prefix(common::icon(Lucide::Search, 16.).text_color(muted)),
+                                    .prefix(common::icon(Hugeicon::Search01, 16.).text_color(muted)),
                             )
                             .tooltip(|window, cx| {
                                 Tooltip::new("Search names, or tags with tag:horror or tag:\"rpg maker\"")
@@ -490,7 +490,7 @@ impl Sidebar {
                     .anchor(Anchor::TopLeft)
                     .trigger(
                         Button::new("tag-filter-trigger")
-                            .icon(Lucide::Tag)
+                            .icon(Hugeicon::Tag01)
                             .map(|button| if count > 0 { button.secondary() } else { button.outline() })
                             .accessibility_label(if count > 0 { format!("Tags, {count} on") } else { "Tags".into() })
                             .tooltip("Filter by tags"),
@@ -520,7 +520,7 @@ impl Sidebar {
                     .anchor(Anchor::TopLeft)
                     .trigger(
                         Button::new("sort-filter-trigger")
-                            .icon(Lucide::SlidersHorizontal)
+                            .icon(Hugeicon::FilterHorizontal)
                             .map(|button| if count > 0 { button.secondary() } else { button.outline() })
                             .accessibility_label(if count > 0 {
                                 format!("Sort and filter, {count} filters on")
@@ -600,7 +600,7 @@ impl Sidebar {
                             Button::new("scan")
                                 .ghost()
                                 .small()
-                                .icon(Lucide::RefreshCw)
+                                .icon(Hugeicon::Refresh)
                                 .loading(scanning)
                                 .disabled(scanning)
                                 .accessibility_label("Scan games folder")
@@ -613,7 +613,7 @@ impl Sidebar {
                         Button::new("add-games")
                             .ghost()
                             .small()
-                            .icon(Lucide::Plus)
+                            .icon(Hugeicon::PlusSign)
                             .disabled(self.busy)
                             .accessibility_label("Add games")
                             .tooltip("Add games")
@@ -623,7 +623,7 @@ impl Sidebar {
                         Button::new("settings")
                             .ghost()
                             .small()
-                            .icon(Lucide::Settings)
+                            .icon(Hugeicon::Settings02)
                             .accessibility_label("Settings")
                             .tooltip("Settings")
                             .on_click(|_, _, cx| crate::window::open_settings(None, cx)),
@@ -806,7 +806,7 @@ fn archive_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(common::icon(Lucide::Archive, 14.).text_color(theme.muted_foreground)),
+                .child(common::icon(Hugeicon::Archive, 14.).text_color(theme.muted_foreground)),
         )
         .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
         .child(
@@ -850,7 +850,7 @@ fn game_menu(
             } else {
                 "Play"
             })
-            .icon(if active { Lucide::Square } else { Lucide::Play })
+            .icon(if active { Hugeicon::Stop } else { Hugeicon::Play })
             .disabled(!active && !playable)
             .on_click(menu_action(sidebar, id, |this, id, _, cx| this.toggle(id, Via::Steam, cx))),
         )
@@ -865,18 +865,18 @@ fn game_menu(
         .separator()
         .item(
             PopupMenuItem::new(if favorite { "Remove from Favorites" } else { "Add to Favorites" })
-                .icon(Lucide::Star)
+                .icon(Hugeicon::Star)
                 .on_click(menu_action(sidebar, id, move |this, id, _, cx| {
                     this.act(cx, move |core| aperto_core::settings::set_favorite(core, &id, !favorite))
                 })),
         )
         .item(
             PopupMenuItem::new("Show in Finder")
-                .icon(Lucide::FolderOpen)
+                .icon(Hugeicon::FolderOpen)
                 .on_click(move |_, _, cx| cx.reveal_path(&root)),
         )
         .when(terminal, |menu| {
-            menu.item(PopupMenuItem::new("Open in Terminal").icon(Lucide::SquareTerminal).on_click(menu_action(
+            menu.item(PopupMenuItem::new("Open in Terminal").icon(Hugeicon::ComputerTerminal01).on_click(menu_action(
                 sidebar,
                 id,
                 |this, id, _, cx| this.act(cx, move |core| aperto_core::launch::terminals::open_terminal(core, &id)),
@@ -885,8 +885,12 @@ fn game_menu(
     if !agents.is_empty() {
         let sidebar = sidebar.clone();
         let id = id.to_string();
-        menu =
-            menu.submenu_with_icon(Some(Lucide::Bot.into()), "Open coding agent", window, cx, move |mut menu, _, _| {
+        menu = menu.submenu_with_icon(
+            Some(Hugeicon::AiProgramming.into()),
+            "Open coding agent",
+            window,
+            cx,
+            move |mut menu, _, _| {
                 for agent in &agents {
                     let (sidebar, id, agent_id, name) =
                         (sidebar.clone(), id.clone(), agent.id.clone(), agent.name.clone());
@@ -909,10 +913,11 @@ fn game_menu(
                     );
                 }
                 menu
-            });
+            },
+        );
     }
     menu.separator()
-        .item(PopupMenuItem::new("Create Shortcut").icon(Lucide::LayoutDashboard).on_click(menu_action(
+        .item(PopupMenuItem::new("Create Shortcut").icon(Hugeicon::DashboardSquareAdd).on_click(menu_action(
             sidebar,
             id,
             |this, id, _, cx| {
@@ -923,19 +928,17 @@ fn game_menu(
                 )
             },
         )))
-        .item(PopupMenuItem::new("Copy Link").icon(Lucide::Link).on_click({
+        .item(PopupMenuItem::new("Copy Link").icon(Hugeicon::Link01).on_click({
             let link = aperto_core::launch::shortcuts::play_link(id);
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
         }))
         .separator()
-        .item(PopupMenuItem::new("Remove from Library…").icon(Lucide::X).disabled(active).on_click(menu_action(
-            sidebar,
-            id,
-            |this, id, window, cx| this.request_delete(id, DeleteMode::Remove, window, cx),
-        )))
+        .item(PopupMenuItem::new("Remove from Library…").icon(Hugeicon::Cancel01).disabled(active).on_click(
+            menu_action(sidebar, id, |this, id, window, cx| this.request_delete(id, DeleteMode::Remove, window, cx)),
+        ))
         .item(
             PopupMenuItem::new(if steam { "Uninstall in Steam…" } else { "Delete from Disk…" })
-                .icon(Lucide::Trash)
+                .icon(Hugeicon::Delete02)
                 .danger()
                 .disabled(active)
                 .on_click(menu_action(sidebar, id, |this, id, window, cx| {
@@ -1004,11 +1007,11 @@ fn state_box(state: Option<bool>, cx: &App) -> Div {
         Some(true) => base
             .bg(theme.primary)
             .border_color(theme.primary)
-            .child(common::icon(Lucide::Check, 12.).text_color(theme.primary_foreground)),
+            .child(common::icon(Hugeicon::Tick02, 12.).text_color(theme.primary_foreground)),
         Some(false) => base
             .bg(tokens::destructive())
             .border_color(tokens::destructive())
-            .child(common::icon(Lucide::Minus, 12.).text_color(theme.foreground)),
+            .child(common::icon(Hugeicon::MinusSign, 12.).text_color(theme.foreground)),
         None => base.border_color(tokens::input()).bg(tokens::input().opacity(0.3)),
     }
 }
@@ -1085,7 +1088,7 @@ fn tag_filter_content(sidebar: &Entity<Sidebar>, query: &Entity<InputState>, cx:
         .flex()
         .flex_col()
         .gap_2()
-        .child(Input::new(query).prefix(common::icon(Lucide::Search, 16.).text_color(theme.muted_foreground)))
+        .child(Input::new(query).prefix(common::icon(Hugeicon::Search01, 16.).text_color(theme.muted_foreground)))
         .child(
             div()
                 .text_xs()
@@ -1159,7 +1162,9 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
         let weak = sidebar.downgrade();
         let (forward, backward) = order.directions();
         row(("sort-order", index))
-            .child(common::icon(Lucide::Check, 16.).text_color(theme.primary).when(!current, |icon| icon.invisible()))
+            .child(
+                common::icon(Hugeicon::Tick02, 16.).text_color(theme.primary).when(!current, |icon| icon.invisible()),
+            )
             .child(div().flex_1().child(order.label()))
             .when(current, |this| {
                 this.child(
@@ -1170,7 +1175,7 @@ fn sort_filter_content(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement 
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(if sort.reversed { backward } else { forward })
-                        .child(common::icon(Lucide::ArrowUpDown, 12.)),
+                        .child(common::icon(Hugeicon::ArrowUpDown, 12.)),
                 )
                 .tooltip(|window, cx| Tooltip::new("Click again to reverse").build(window, cx))
             })

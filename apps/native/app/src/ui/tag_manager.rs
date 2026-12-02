@@ -5,9 +5,9 @@ use super::settings::widgets::{self, TaskState, count, field, hint};
 use super::tag_editor::{TagEditor, TagsChanged};
 use crate::state::AppState;
 use crate::theme;
+use crate::ui::common::Hugeicon;
 use aperto_core::meta::{linking, tags};
 use aperto_core::model::{self, TagColor};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
@@ -173,7 +173,7 @@ impl TagManager {
                     Button::new(("edit-tag", index))
                         .ghost()
                         .xsmall()
-                        .icon(IconName::Ellipsis)
+                        .icon(Hugeicon::MoreHorizontal)
                         .accessibility_label(format!("Edit {tag}"))
                         .tooltip(format!("Rename, recolor, block, or delete {tag}")),
                 )
@@ -290,7 +290,7 @@ impl TagManager {
                     Button::new("block-tag")
                         .ghost()
                         .small()
-                        .icon(IconName::Ban)
+                        .icon(Hugeicon::Unavailable)
                         .label("Block")
                         .tooltip("Remove it from every game and never add it again")
                         .on_click(move |_, _, cx| {
@@ -308,7 +308,7 @@ impl TagManager {
                     Button::new("delete-tag")
                         .ghost()
                         .small()
-                        .icon(IconName::Trash)
+                        .icon(Hugeicon::Delete02)
                         .label("Delete")
                         .text_color(theme.danger_foreground)
                         .on_click(move |_, _, cx| {
@@ -433,7 +433,7 @@ impl Render for TagManager {
                 div().flex().child(
                     Button::new("find-tags")
                         .outline()
-                        .icon(IconName::Sparkles)
+                        .icon(Hugeicon::Sparkles)
                         .loading(self.tagging)
                         .label(find_label)
                         .disabled(self.tagging || (unlinked == 0 && bannerless == 0))
@@ -499,7 +499,7 @@ impl Render for TagManager {
             .child(
                 Input::new(&self.query)
                     .id("search-tags")
-                    .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground)),
+                    .prefix(Icon::new(Hugeicon::Search01).text_color(theme.muted_foreground)),
             )
             .child(div().id("tag-list").mx(px(-8.)).max_h(px(288.)).overflow_y_scroll().children(rows).children(empty));
 

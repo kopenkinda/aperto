@@ -3,9 +3,9 @@
 
 use super::settings::widgets::{self, TaskState, count};
 use crate::state::AppState;
+use crate::ui::common::Hugeicon;
 use aperto_core::meta::linking::{self, ApplyMetadata, MetadataMatch};
 use aperto_core::model::{self, Game, Site};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -231,7 +231,7 @@ impl LinkDialog {
                         )
                     }),
             )
-            .when(selected, |row| row.child(Icon::new(IconName::Check).size(px(16.)).mr_1().text_color(theme.primary)))
+            .when(selected, |row| row.child(Icon::new(Hugeicon::Tick02).size(px(16.)).mr_1().text_color(theme.primary)))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(choice.clone(), cx)))
             .into_any_element()
     }
@@ -434,7 +434,7 @@ impl Render for LinkDialog {
                         Input::new(&self.query)
                             .id("link-search")
                             .aria_label(format!("Search {site}"))
-                            .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground)),
+                            .prefix(Icon::new(Hugeicon::Search01).text_color(theme.muted_foreground)),
                     )
                     .child(div().flex().flex_col().gap_1().children(matches))
                     .children(tags)

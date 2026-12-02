@@ -4,9 +4,9 @@
 use super::{DeleteMode, GamePage, playable};
 use crate::theme::palette;
 use crate::ui::common;
+use crate::ui::common::Hugeicon;
 use aperto_core::launch::Via;
 use aperto_core::model::{self, Game, Kind, Launch, Place, Slot};
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
@@ -96,7 +96,7 @@ impl GamePage {
                     .outline()
                     .small()
                     .bg(background.opacity(0.5))
-                    .icon(Lucide::Image)
+                    .icon(Hugeicon::Image01)
                     .label(if slot == Slot::Icon { "Change icon" } else { "Change banner" })
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| this.open_artwork(slot, window, cx)))
@@ -107,7 +107,7 @@ impl GamePage {
                         .outline()
                         .small()
                         .bg(background.opacity(0.5))
-                        .icon(Lucide::X)
+                        .icon(Hugeicon::Cancel01)
                         .tooltip("Remove banner")
                         .accessibility_label("Remove banner")
                         .disabled(busy)
@@ -163,14 +163,15 @@ impl GamePage {
                                                 let hover_bg = background.opacity(0.5);
                                                 if favorite {
                                                     this.hover(move |style| style.bg(hover_bg)).child(
-                                                        common::star_filled(20.).text_color(palette::amber_400()),
+                                                        common::icon(Hugeicon::StarFilled, 20.)
+                                                            .text_color(palette::amber_400()),
                                                     )
                                                 } else {
                                                     let (rest, hover) =
                                                         (theme.foreground.opacity(0.5), theme.foreground);
                                                     this.text_color(rest)
                                                         .hover(move |style| style.bg(hover_bg).text_color(hover))
-                                                        .child(common::icon(Lucide::Star, 20.))
+                                                        .child(common::icon(Hugeicon::Star, 20.))
                                                 }
                                             })
                                             .tooltip(move |window, cx| {
@@ -354,7 +355,11 @@ impl GamePage {
             .h(px(44.))
             .min_w(px(144.))
             .text_base()
-            .child(if running { common::stop_filled(16.) } else { common::play_filled(16.) })
+            .child(if running {
+                common::icon(Hugeicon::StopFilled, 16.)
+            } else {
+                common::icon(Hugeicon::PlayFilled, 16.)
+            })
             .child(if running { "Stop" } else { "Play" })
             .disabled(busy || (!running && !can_play))
             .when(!running && steam, |button| button.rounded_r_none().tooltip("Play through Steam"))
@@ -374,7 +379,7 @@ impl GamePage {
                         .rounded_l_none()
                         .border_l_1()
                         .border_color(theme.primary_foreground.opacity(0.15))
-                        .icon(Lucide::ChevronDown)
+                        .icon(Hugeicon::ArrowDown01)
                         .disabled(busy || !can_play)
                         .accessibility_label("Choose how to play")
                         .tooltip("Choose how to play"),
@@ -434,9 +439,9 @@ impl GamePage {
                 .hover(|style| style.opacity(0.8))
                 .children((1..=5).map(|star| {
                     if star <= rating.stars {
-                        common::star_filled(12.).text_color(palette::amber_400())
+                        common::icon(Hugeicon::StarFilled, 12.).text_color(palette::amber_400())
                     } else {
-                        common::icon(Lucide::Star, 12.).text_color(theme.muted_foreground.opacity(0.5))
+                        common::icon(Hugeicon::Star, 12.).text_color(theme.muted_foreground.opacity(0.5))
                     }
                 }))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -478,7 +483,7 @@ impl GamePage {
         let finder = Button::new("show-in-finder")
             .outline()
             .size(px(36.))
-            .icon(Lucide::FolderOpen)
+            .icon(Hugeicon::FolderOpen)
             .accessibility_label("Show in Finder")
             .tooltip("Show in Finder")
             .on_click(move |_, _, cx| cx.reveal_path(&root));
@@ -487,7 +492,7 @@ impl GamePage {
             let open = Button::new("open-terminal")
                 .outline()
                 .size(px(36.))
-                .icon(Lucide::SquareTerminal)
+                .icon(Hugeicon::ComputerTerminal01)
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .when(!agents.is_empty(), |button| button.rounded_r_none())
@@ -506,12 +511,11 @@ impl GamePage {
                         .trigger(
                             Button::new("agents-trigger")
                                 .outline()
-                                .large()
-                                .h_9()
+                                .size(px(36.))
                                 .w_6()
                                 .rounded_l_none()
                                 .border_l_0()
-                                .icon(Lucide::ChevronDown)
+                                .icon(Hugeicon::ArrowDown01)
                                 .accessibility_label("Open a coding agent")
                                 .tooltip("Open a coding agent in the game's folder"),
                         )
@@ -584,7 +588,7 @@ impl GamePage {
                     Button::new("delete-trigger")
                         .danger()
                         .size(px(36.))
-                        .icon(Lucide::Trash)
+                        .icon(Hugeicon::Delete02)
                         .accessibility_label("Delete")
                         .tooltip("Delete\nShift-click to delete from disk")
                         .disabled(busy || running)
@@ -599,11 +603,11 @@ impl GamePage {
                     let options = [
                         (
                             DeleteMode::Remove,
-                            Lucide::X,
+                            Hugeicon::Cancel01,
                             "Remove from library",
                             "Keeps the folder. Restore it later in Settings.",
                         ),
-                        (DeleteMode::Trash, Lucide::Trash, "Delete from disk", steam_hint),
+                        (DeleteMode::Trash, Hugeicon::Delete02, "Delete from disk", steam_hint),
                     ];
                     div()
                         .w(px(248.))

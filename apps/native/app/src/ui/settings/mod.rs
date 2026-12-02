@@ -10,11 +10,11 @@ use self::widgets::{TaskState, count, field, hint};
 use super::common::{self, Choice, Groups, Picker};
 use super::tag_manager::TagManager;
 use crate::state::AppState;
+use crate::ui::common::Hugeicon;
 use aperto_core::launch::components::Component;
 use aperto_core::launch::nwjs::Release;
 use aperto_core::model::{self, HookEvent, Place, PlaceApp, Site, StoreSite};
 use aperto_core::{Aperto, accounts::AccountState, scan, settings};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -62,14 +62,14 @@ impl Page {
         }
     }
 
-    fn icon(self) -> IconName {
+    fn icon(self) -> Hugeicon {
         match self {
-            Page::Library => IconName::Library,
-            Page::Links => IconName::Tag,
-            Page::Accounts => IconName::CircleUser,
-            Page::Apps => IconName::Monitor,
-            Page::Runtimes => IconName::Cpu,
-            Page::Hooks => IconName::Terminal,
+            Page::Library => Hugeicon::Library,
+            Page::Links => Hugeicon::Tag01,
+            Page::Accounts => Hugeicon::UserCircle,
+            Page::Apps => Hugeicon::Computer,
+            Page::Runtimes => Hugeicon::Cpu,
+            Page::Hooks => Hugeicon::CommandLine,
         }
     }
 }
@@ -410,7 +410,7 @@ impl Settings {
                     Button::new("scan-now")
                         .ghost()
                         .small()
-                        .icon(IconName::RefreshCw)
+                        .icon(Hugeicon::Refresh)
                         .loading(snapshot.scanning)
                         .disabled(snapshot.scanning)
                         .tooltip("Scan now")
@@ -428,7 +428,7 @@ impl Settings {
                     Button::new("clear-games-folder")
                         .ghost()
                         .small()
-                        .icon(IconName::X)
+                        .icon(Hugeicon::Cancel01)
                         .tooltip("Stop using this folder")
                         .accessibility_label("Stop using this folder")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -441,7 +441,7 @@ impl Settings {
         let control = div().flex().items_center().gap_2().child(folder).child(
             Button::new("choose-games-folder")
                 .outline()
-                .icon(IconName::FolderOpen)
+                .icon(Hugeicon::FolderOpen)
                 .label(if library.games_folder.is_some() { "Change" } else { "Choose" })
                 .disabled(busy || snapshot.scanning)
                 .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
@@ -515,7 +515,7 @@ impl Settings {
                         Button::new(("forget", index))
                             .ghost()
                             .small()
-                            .icon(IconName::X)
+                            .icon(Hugeicon::Cancel01)
                             .accessibility_label(format!("Forget {}", game.name))
                             .tooltip("Forget for good; the next scan adds the folder as a new game")
                             .disabled(busy)
@@ -571,7 +571,7 @@ impl Settings {
                 .child(
                     Button::new("check-updates")
                         .outline()
-                        .icon(IconName::RefreshCw)
+                        .icon(Hugeicon::Refresh)
                         .loading(checking)
                         .label("Check now")
                         .disabled(checking)
@@ -765,7 +765,7 @@ impl Settings {
     fn hooks_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let alert = widgets::alert(
             "hooks-warning",
-            Some(IconName::TriangleAlert),
+            Some(Hugeicon::Alert02),
             Some("For power users"),
             "These are shell commands run in your login shell with your full permissions, outside Aperto’s sandbox, like a game’s autoexec but for Aperto: turn on a focus mode, quit apps that get in the way, or anything else. Aperto does not check what they do. Their output is not shown; a failed start hook is noted in the game’s launch history.",
             false,

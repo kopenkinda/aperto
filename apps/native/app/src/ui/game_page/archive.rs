@@ -3,13 +3,13 @@
 
 use super::GamePage;
 use crate::ui::common;
+use crate::ui::common::Hugeicon;
 use crate::ui::sidebar;
 use aperto_core::Cancel;
 use aperto_core::model;
 use aperto_core::scan::archives::{ArchivedEntry, PasswordNeeded};
 use aperto_core::task::Progress;
 use futures::StreamExt as _;
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -74,7 +74,7 @@ impl GamePage {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(common::icon(Lucide::Archive, 40.).text_color(theme.muted_foreground)),
+                            .child(common::icon(Hugeicon::Archive, 40.).text_color(theme.muted_foreground)),
                     )
                     .child(
                         div()
@@ -130,7 +130,7 @@ impl GamePage {
                                     .h(px(44.))
                                     .min_w(px(144.))
                                     .text_base()
-                                    .icon(Lucide::Archive)
+                                    .icon(Hugeicon::Archive)
                                     .label("Unarchive")
                                     .loading(running)
                                     .disabled(other)
@@ -170,7 +170,7 @@ impl GamePage {
                             Button::new("archive-finder")
                                 .outline()
                                 .size(px(36.))
-                                .icon(Lucide::FolderOpen)
+                                .icon(Hugeicon::FolderOpen)
                                 .accessibility_label("Show in Finder")
                                 .tooltip("Show in Finder")
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
