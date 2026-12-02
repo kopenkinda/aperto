@@ -586,13 +586,20 @@ impl Settings {
             let checking = self.checking || snapshot.checking_updates.is_some();
             let linked = library.games.iter().filter(|game| game.update.is_some()).count();
             let outdated = library.games.iter().filter(|game| model::update_available(game)).count();
+            // Startup and focus check again once the stamp is 12 hours old (`check_updates_if_stale`)
+            // and only stamp a success, so an old stamp means the last background check failed.
+            let stale = library
+                .updates_checked_at
+                .as_deref()
+                .and_then(model::parse_iso)
+                .is_none_or(|at| model::now_ms() - at >= 12 * 3_600_000);
             let status = if let Some((checked, total)) = snapshot.checking_updates {
                 format!("Checking {} of {total}…", checked + 1)
             } else if linked == 0 {
                 "No game has been found on F95zone yet.".into()
             } else if outdated > 0 {
                 format!("{} available", count(outdated, "update", "updates"))
-            } else if self.check_failed {
+            } else if self.check_failed || stale {
                 // Owner decision: never claim "up to date" after a failed check.
                 "Could not check F95zone. Try again later.".into()
             } else {

@@ -165,7 +165,15 @@ impl GamePage {
                 this.save(window, cx, move |core| aperto_core::library::set_tags(core, &id, &tags));
             }),
             cx.subscribe(&plugin_search, |_, _, _: &InputEvent, cx| cx.notify()),
-            cx.subscribe(&artwork_url, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe_in(&artwork_url, window, |this, _, event: &InputEvent, window, cx| {
+                // The Electron dialog is a form: Return downloads.
+                if let InputEvent::PressEnter { .. } = event
+                    && this.busy == 0
+                {
+                    this.download_artwork(this.artwork_slot, window, cx);
+                }
+                cx.notify();
+            }),
             cx.subscribe_in(
                 &runtime.select,
                 window,
@@ -351,6 +359,20 @@ impl GamePage {
 
     /// A new game: everything per game starts over.
     fn load(&mut self, game: &Game, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(old) = self.game_id.as_deref().and_then(|id| self.state.read(cx).snapshot.game(id)).cloned() {
+            // GPUI sends the flags field's Blur on the next frame, after this switch, so an
+            // unsaved edit is saved here, to the game it was typed for.
+            let text = self.flags.read(cx).value().to_string();
+            if text != self.saved_flags {
+                let (id, changes) =
+                    (old.id.clone(), aperto_core::library::GameChanges { flags: Some(text), ..Default::default() });
+                self.save(window, cx, move |core| aperto_core::library::update_game(core, &id, changes));
+            }
+            // GPUI keeps a decoded image until it is removed; the banner is up to 2400 px wide.
+            if let Some(file) = common::image_file(&old, Slot::Banner, self.data_dir(cx).as_deref()) {
+                cx.remove_asset::<ImgResourceLoader>(&Resource::Path(file.into()));
+            }
+        }
         self.game_id = Some(game.id.clone());
         self.error = None;
         self.pending = Pending::default();

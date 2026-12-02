@@ -381,6 +381,8 @@ impl GamePage {
         rows.push(common::field(
             if nwjs { "Launch flags" } else { "Launch arguments" },
             div()
+                .id("game-flags-field")
+                .test_support()
                 .font_family(crate::theme::MONO)
                 .text_xs()
                 .child(Textarea::new(&self.flags).accessibility_id("game-flags").min_h(px(80.)).disabled(running)),

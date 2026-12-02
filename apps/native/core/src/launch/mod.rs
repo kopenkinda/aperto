@@ -107,7 +107,7 @@ fn launch_game(core: &Aperto, game: &Game, via: Via, cancel: &Cancel) -> Result<
                     stop: Some(Box::new(move |pid| {
                         // `open -W` waits on the app, which LaunchServices started; end the app's
                         // own processes, then `open`.
-                        let _ = Command::new("/usr/bin/pkill").args(["-TERM", "-f", &contents]).status();
+                        end_app(&contents);
                         sessions::signal(pid, libc::SIGTERM);
                     })),
                     ..options("macOS", "/usr/bin/open".into(), args)
@@ -243,9 +243,7 @@ fn start_mac_steam(core: &Aperto, game: &Game, app_id: &str) -> Result<()> {
             place: None,
             client: "Steam".into(),
             matches: Box::new(move |line| line.contains(&marker)),
-            stop: Box::new(move || {
-                let _ = Command::new("/usr/bin/pkill").args(["-TERM", "-f", &contents]).status();
-            }),
+            stop: Box::new(move || end_app(&contents)),
         },
     )
 }
@@ -253,6 +251,19 @@ fn start_mac_steam(core: &Aperto, game: &Game, app_id: &str) -> Result<()> {
 /// `<root>/Contents/MacOS/`, which every process of a Mac app's command line starts with.
 fn app_processes(root: &str) -> String {
     format!("{}/", Path::new(root).join("Contents/MacOS").display())
+}
+
+/// SIGTERMs every process whose command line contains `contents` as plain text. `pkill -f` reads
+/// it as a pattern, so a folder like `Moon [MacOS] (v1.2)` matched nothing.
+fn end_app(contents: &str) {
+    let processes = crate::windows::ps("pid=,command=").unwrap_or_default();
+    for (pid, command) in processes.lines().filter_map(|line| line.trim_start().split_once(' ')) {
+        if command.contains(contents)
+            && let Ok(pid) = pid.parse()
+        {
+            sessions::signal(pid, libc::SIGTERM);
+        }
+    }
 }
 
 /// JavaScript's `encodeURIComponent`.
@@ -322,5 +333,20 @@ mod tests {
     #[test]
     fn steam_run_links_encode_flags_like_javascript() {
         assert_eq!(encode_uri_component("-screen-fullscreen 0 a/b's(x)"), "-screen-fullscreen%200%20a%2Fb's(x)");
+    }
+
+    /// A stand-in app under a folder name that is not a valid literal pattern; only this test's
+    /// own process lives at that path.
+    #[test]
+    fn stop_ends_mac_apps_whose_path_has_brackets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Moon [MacOS] (v1.2)/Moon.app");
+        let program = root.join("Contents/MacOS/Moon");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        let mut child = Command::new(&program).arg("30").spawn().unwrap();
+        end_app(&app_processes(&root.display().to_string()));
+        let status = std::os::unix::process::ExitStatusExt::signal(&child.wait().unwrap());
+        assert_eq!(status, Some(libc::SIGTERM));
     }
 }

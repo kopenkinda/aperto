@@ -152,7 +152,8 @@ fn step_aside(state: &Entity<AppState>, cx: &mut App) {
     .detach();
 }
 
-/// Our Quit asks first while games run or anything downloads (runtimes and store games).
+/// Our Quit asks first while games run, anything downloads (runtimes and store games) or an
+/// archive is being unarchived.
 fn quit(cx: &mut App) {
     match AppState::global(cx).read(cx).core.clone() {
         Some(core) if !QUITTING.load(Ordering::Relaxed) && core.busy() => {
@@ -160,7 +161,7 @@ fn quit(cx: &mut App) {
                 let answer = window.prompt(
                     PromptLevel::Info,
                     "Quit Aperto?",
-                    Some("Running games will be stopped and downloads will be cancelled."),
+                    Some("Running games will be stopped, and downloads and unarchiving will be cancelled."),
                     &["Keep open", "Stop and quit"],
                     cx,
                 );

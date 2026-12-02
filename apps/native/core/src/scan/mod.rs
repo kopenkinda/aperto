@@ -61,6 +61,8 @@ pub struct Duplicate {
     pub folder: String,
     /// Name of the library game it copies.
     pub of: String,
+    /// Id of the library game it copies.
+    pub id: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,6 +80,8 @@ pub struct Scans {
     pub last: Mutex<Option<ScanReport>>,
     /// Archives listed by the last scan (Press installed only).
     pub archives: Mutex<Vec<ArchivedEntry>>,
+    /// Archives being unarchived, so Quit asks first and cancels them.
+    pub unarchiving: Mutex<Vec<(PathBuf, crate::Cancel)>>,
     /// Windows games whose exe icon was tried this session (tried once each).
     icon_attempts: Mutex<HashSet<String>>,
 }
@@ -200,7 +204,7 @@ fn discover(
         let current = detect_game(Path::new(&game.folder))
             .or_else(|| inspect_root(Path::new(&game.folder), Path::new(&game.root)).ok());
         if let Some(current) = current {
-            known.insert(fingerprint(&current), game.name.clone());
+            known.insert(fingerprint(&current), (game.id.clone(), game.name.clone()));
         }
     }
     let latest =
@@ -217,8 +221,8 @@ fn discover(
             continue;
         }
         let key = fingerprint(&candidate);
-        if let Some(original) = known.get(&key) {
-            duplicates.push(Duplicate { folder, of: original.clone() });
+        if let Some((id, of)) = known.get(&key) {
+            duplicates.push(Duplicate { folder, of: of.clone(), id: id.clone() });
             continue;
         }
         // Games installed outside the games folder, by Steam or as apps, have their own names;
@@ -232,8 +236,9 @@ fn discover(
             };
             names::versioned_name(&base, &candidate.folder, Path::new(&scan_root))
         };
-        known.insert(key, name.clone());
-        added.push(new_game(candidate, name, latest.clone()));
+        let game = new_game(candidate, name, latest.clone());
+        known.insert(key, (game.id.clone(), game.name.clone()));
+        added.push(game);
     }
     // A game whose folder was deleted, listed or removed, is forgotten with Aperto's data for it,
     // so the game downloaded again is added as new rather than hidden as removed. One on a
@@ -547,7 +552,8 @@ pub(crate) mod tests {
         report.added.sort();
         assert_eq!(report.added, ["Ember Hall", "Moon Road", "Moon Road v1.0.2", "Moon Road v1.0.4"]);
         let copy = text(&shelf.join("Moon_Road_v1.0.4 (copy)/Moon Road"));
-        assert_eq!(report.duplicates, [Duplicate { folder: copy, of: "Moon Road v1.0.4".into() }]);
+        let id = core.library().games.into_iter().find(|game| game.name == "Moon Road v1.0.4").unwrap().id;
+        assert_eq!(report.duplicates, [Duplicate { folder: copy, of: "Moon Road v1.0.4".into(), id }]);
         assert_eq!(scan(&core, &shelf).added, Vec::<String>::new());
         assert_eq!(core.library().games.len(), 4);
     }

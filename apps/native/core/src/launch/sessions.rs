@@ -83,21 +83,38 @@ impl Sessions {
     /// Stops one game: marks it stopped and ends it, or cancels its launch while that is still
     /// preparing. Nothing when it is neither.
     pub(crate) fn stop(&self, id: &str) {
-        let stop = self.map.lock().unwrap().get_mut(id).map(|session| {
-            session.stopped = true;
-            session.stop.take()
-        });
-        match stop {
-            Some(stop) => {
-                if let Some(stop) = stop {
-                    stop();
-                }
+        // The map stays locked while the launch is cancelled, so a session registered meanwhile
+        // sees the cancel when it checks right after registering (see `start`).
+        let mut map = self.map.lock().unwrap();
+        let stop = match map.get_mut(id) {
+            Some(session) => {
+                session.stopped = true;
+                session.stop.take()
             }
             None => {
                 if let Some(cancel) = self.preparing.lock().unwrap().get(id) {
                     cancel.cancel();
                 }
+                None
             }
+        };
+        drop(map);
+        if let Some(stop) = stop {
+            stop();
+        }
+    }
+
+    /// Fails as cancelled when Stop (or quitting) came while the game's launch prepared.
+    fn check_stop(&self, id: &str) -> Result<()> {
+        self.preparing.lock().unwrap().get(id).map_or(Ok(()), Cancel::check)
+    }
+
+    /// Registers a session, then ends it at once when Stop came between the launch's last
+    /// check and now: `stop` found no session then, so it only cancelled the launch.
+    fn register(&self, tracker: &Tracker, id: &str, session: Session) {
+        tracker.register(id, session);
+        if self.check_stop(id).is_err() {
+            self.stop(id);
         }
     }
 
@@ -317,6 +334,8 @@ pub fn start(core: &Aperto, game: &Game, options: StartOptions) -> Result<()> {
         Some(paths) => sandbox::command(paths, &program, &args),
         None => (program, args.clone()),
     };
+    // Preparing (downloads, bottle settings) can outlast a Stop; the game must not start then.
+    core.sessions.check_stop(&game.id)?;
     let (launch_id, started_at) = record_launch(core, game, &runtime, flags.unwrap_or(args), sandbox.is_some())?;
     let tracker = Tracker::new(core);
     let spawned = Command::new(&program)
@@ -344,7 +363,7 @@ pub fn start(core: &Aperto, game: &Game, options: StartOptions) -> Result<()> {
         Some(stop) => Box::new(move || stop(pid)),
         None => Box::new(move || signal(pid, libc::SIGTERM)),
     };
-    tracker.register(&game.id, Session { place, stopped: false, stop: Some(stop) });
+    core.sessions.register(&tracker, &game.id, Session { place, stopped: false, stop: Some(stop) });
 
     let log = Arc::new(Mutex::new(String::new()));
     let (closed, output_closed) = mpsc::channel::<()>();
@@ -439,13 +458,14 @@ pub fn follow_steam(
     mut launcher: std::process::Command,
     options: FollowOptions,
 ) -> Result<()> {
+    core.sessions.check_stop(&game.id)?;
     let mut child =
         launcher.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
     std::thread::spawn(move || child.wait());
     let FollowOptions { runtime, flags, place, client, matches, stop } = options;
     let (launch_id, started_at) = record_launch(core, game, &runtime, flags, false)?;
     let tracker = Tracker::new(core);
-    tracker.register(&game.id, Session { place, stopped: false, stop: Some(stop) });
+    core.sessions.register(&tracker, &game.id, Session { place, stopped: false, stop: Some(stop) });
     count_play(core, &game.id, &started_at);
     let game_id = game.id.clone();
     std::thread::spawn(move || {
@@ -606,5 +626,13 @@ mod tests {
         core.quit();
         assert!(!core.busy());
         assert_eq!(latest(&core).outcome, Outcome::Stopped);
+
+        // Stop pressed while the launch still prepared: the game does not start afterwards.
+        let cancel = Cancel::new();
+        cancel.cancel();
+        core.sessions.preparing.lock().unwrap().insert(ID.into(), cancel);
+        let error = start(&core, &core.game(ID).unwrap(), options()).unwrap_err();
+        assert!(crate::error::is_cancelled(&error));
+        assert!(!core.sessions.is_running(ID));
     }
 }

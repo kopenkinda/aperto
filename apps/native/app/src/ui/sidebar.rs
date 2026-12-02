@@ -360,8 +360,9 @@ impl Sidebar {
         let theme = cx.theme();
         let running = snapshot.is_running(&game.id);
         let missing = snapshot.is_missing(&game.id);
+        let active = snapshot.is_active(&game.id);
         let tip: SharedString =
-            format!("{}\nDouble-click to {}", game.name, if running { "stop" } else { "play" }).into();
+            format!("{}\nDouble-click to {}", game.name, if active { "stop" } else { "play" }).into();
         let id = game.id.clone();
         let weak = cx.entity().downgrade();
         div()
@@ -661,7 +662,12 @@ impl Render for Sidebar {
                     .key_context("GameList")
                     .track_focus(&self.focus)
                     .on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
-                        let id = this.state.read(cx).shown_game().map(|game| game.id.clone());
+                        // An archive's page is shown: `shown_game` would fall back to another game.
+                        let state = this.state.read(cx);
+                        if selected_archive(state).is_some() {
+                            return;
+                        }
+                        let id = state.shown_game().map(|game| game.id.clone());
                         if let Some(id) = id {
                             this.toggle(id, Via::Steam, cx);
                         }
@@ -821,7 +827,8 @@ fn game_menu(
     let Some(this) = sidebar.upgrade() else { return menu };
     let snapshot = &this.read(cx).state.read(cx).snapshot;
     let Some(game) = snapshot.game(id) else { return menu };
-    let running = snapshot.is_running(id);
+    // Running or preparing: Play would stop it (`Sidebar::toggle`), so the menu says Stop.
+    let active = snapshot.is_active(id);
     let playable = playable(game, snapshot);
     let steam = model::steam_app(game).is_some();
     let favorite = game.is_favorite();
@@ -832,18 +839,18 @@ fn game_menu(
     let mut menu = menu
         .min_w(px(224.))
         .item(
-            PopupMenuItem::new(if running {
+            PopupMenuItem::new(if active {
                 "Stop"
             } else if steam {
                 "Play via Steam"
             } else {
                 "Play"
             })
-            .icon(if running { Lucide::Square } else { Lucide::Play })
-            .disabled(!running && !playable)
+            .icon(if active { Lucide::Square } else { Lucide::Play })
+            .disabled(!active && !playable)
             .on_click(menu_action(sidebar, id, |this, id, _, cx| this.toggle(id, Via::Steam, cx))),
         )
-        .when(steam && !running, |menu| {
+        .when(steam && !active, |menu| {
             menu.item(
                 PopupMenuItem::new("Play via Aperto")
                     .icon(common::aperto_mark(16.))
@@ -917,7 +924,7 @@ fn game_menu(
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))
         }))
         .separator()
-        .item(PopupMenuItem::new("Remove from Library…").icon(Lucide::X).disabled(running).on_click(menu_action(
+        .item(PopupMenuItem::new("Remove from Library…").icon(Lucide::X).disabled(active).on_click(menu_action(
             sidebar,
             id,
             |this, id, window, cx| this.request_delete(id, DeleteMode::Remove, window, cx),
@@ -926,7 +933,7 @@ fn game_menu(
             PopupMenuItem::new(if steam { "Uninstall in Steam…" } else { "Delete from Disk…" })
                 .icon(Lucide::Trash)
                 .danger()
-                .disabled(running)
+                .disabled(active)
                 .on_click(menu_action(sidebar, id, |this, id, window, cx| {
                     this.request_delete(id, DeleteMode::Trash, window, cx)
                 })),

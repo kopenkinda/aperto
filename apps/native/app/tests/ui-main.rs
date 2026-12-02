@@ -104,3 +104,36 @@ async fn an_archived_entry_lists_after_the_games_and_its_page_offers_unarchive(c
     .unwrap();
     assert_eq!(shown(&state, cx), "Ember");
 }
+
+#[gpui_kit::test]
+async fn unsaved_launch_flags_are_saved_to_their_game_when_a_click_switches_games(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ScrollDelta, point, px};
+    let (_dir, state, window) = open(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll("game-name", ScrollDelta::Pixels(point(px(0.), px(-2000.))), cx);
+        window.click("game-flags-field", cx);
+        window.input("--disable-gpu", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // A trackpad tap: down and up with no frame between, so the field's Blur comes after the
+    // switch to the other game.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let position = window.find(("game-row", 1usize)).bounds().center();
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        window.dispatch_event(down.to_platform_input(), cx);
+        window.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&state, cx), "Moon Road");
+    let flags = state.read_with(cx, |state, _| {
+        state.snapshot.library.games.iter().find(|game| game.name == "Ember").unwrap().flags.clone()
+    });
+    assert_eq!(flags, ["--disable-gpu"]);
+}

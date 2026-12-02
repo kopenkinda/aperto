@@ -133,6 +133,8 @@ impl Aperto {
         self.background("accounts", accounts::verify_all);
         self.background("agents", launch::agents::refresh);
         self.background("startup scan", |core| {
+            // First, before a scan can list an archive to unarchive.
+            scan::archives::clean_temporary(core);
             // Cleaning up first means a game deleted while Aperto was closed and downloaded
             // again is added as new by the scan.
             library::clean_up(core)?;
@@ -158,18 +160,22 @@ impl Aperto {
         });
     }
 
-    /// Quitting now would cut off a running or preparing game, or a download.
+    /// Quitting now would cut off a running or preparing game, a download, or an unarchive.
     pub fn busy(&self) -> bool {
-        self.sessions.busy() || !self.runtime_downloads.list().is_empty() || !self.downloads.list().is_empty()
+        self.sessions.busy()
+            || !self.runtime_downloads.list().is_empty()
+            || !self.downloads.list().is_empty()
+            || !self.scans.unarchiving.lock().unwrap().is_empty()
     }
 
-    /// Quitting. Stops every game and cancels every download, waits (at most 5 s) until the games
-    /// have recorded their playtime and the downloads have removed their staging folders, then
-    /// starts the appQuit hook, which keeps running after Aperto exits. Blocking.
+    /// Quitting. Stops every game and cancels every download and unarchive, waits (at most 5 s)
+    /// until the games have recorded their playtime and the rest have removed their temporary
+    /// folders, then starts the appQuit hook, which keeps running after Aperto exits. Blocking.
     pub fn quit(&self) {
         self.sessions.stop_all();
         self.runtime_downloads.cancel_all();
         self.downloads.cancel_all();
+        self.scans.unarchiving.lock().unwrap().iter().for_each(|(_, cancel)| cancel.cancel());
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.busy() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));

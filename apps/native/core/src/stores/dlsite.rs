@@ -36,7 +36,7 @@ static WORK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[RVB
 
 /// Whether these cookies are signed in (the purchases API answers 2xx).
 pub fn signed_in(cookies: &CookieJar) -> bool {
-    session_get(cookies, PURCHASES, Some(Duration::from_secs(20)))
+    session_get(&mut cookies.clone(), PURCHASES, Some(Duration::from_secs(20)))
         .is_ok_and(|(response, _)| response.status().is_success())
 }
 
@@ -52,8 +52,11 @@ pub fn finish_sign_in(core: &Aperto, result: SignInResult) -> Result<()> {
 }
 
 pub fn verify(core: &Aperto) -> Result<AccountState> {
-    let Some(jar) = core.accounts.cookies(StoreSite::Dlsite)? else { return Ok(AccountState::SignedOut) };
-    Ok(match session_get(&jar, PURCHASES, Some(Duration::from_secs(20))) {
+    let Some(mut jar) = core.accounts.cookies(StoreSite::Dlsite)? else { return Ok(AccountState::SignedOut) };
+    let read = jar.clone();
+    let checked = session_get(&mut jar, PURCHASES, Some(Duration::from_secs(20)));
+    core.accounts.keep_refreshed(StoreSite::Dlsite, &read, &jar)?;
+    Ok(match checked {
         Ok((response, _)) if matches!(response.status().as_u16(), 401 | 403) => {
             AccountState::Expired { name: NAME.into() }
         }
@@ -86,17 +89,19 @@ pub fn purchased_works(json: &str) -> Vec<String> {
 /// The games among the account's purchases, with titles, makers, and covers from DLsite's public
 /// product API, eight at a time, sorted by title.
 pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
-    let jar = cookies(core)?;
-    let (mut response, _) =
-        session_get(&jar, PURCHASES, Some(Duration::from_secs(30))).map_err(|_| anyhow!(UNREACHABLE))?;
-    if matches!(response.status().as_u16(), 401 | 403) {
-        core.accounts.expire(StoreSite::Dlsite);
-        bail!(SIGNED_OUT);
-    }
-    if !response.status().is_success() {
-        bail!(UNREACHABLE);
-    }
-    let works = purchased_works(&response.body_mut().read_to_string().context(UNREACHABLE)?);
+    let purchases = session(core, |jar| {
+        let (mut response, _) =
+            session_get(jar, PURCHASES, Some(Duration::from_secs(30))).map_err(|_| anyhow!(UNREACHABLE))?;
+        if matches!(response.status().as_u16(), 401 | 403) {
+            core.accounts.expire(StoreSite::Dlsite);
+            bail!(SIGNED_OUT);
+        }
+        if !response.status().is_success() {
+            bail!(UNREACHABLE);
+        }
+        response.body_mut().read_to_string().context(UNREACHABLE)
+    })?;
+    let works = purchased_works(&purchases);
     let mut games = Vec::new();
     for batch in works.chunks(8) {
         let products: Vec<Option<Value>> = std::thread::scope(|scope| {
@@ -167,56 +172,58 @@ pub fn download(
     cancel: &Cancel,
     on_progress: OnProgress,
 ) -> Result<Vec<PathBuf>> {
-    let jar = cookies(core)?;
-    let work = &game.id;
-    let base = format!("https://www.dlsite.com/{}/download", floor(work));
-    let refused = || anyhow!("DLsite would not send {work}. Check that you are signed in.");
-    let mut progress = ByteProgress::new(on_progress);
-    let (mut first, url) =
-        session_get(&jar, &format!("{base}/=/product_id/{work}.html"), None).map_err(|_| refused())?;
-    if matches!(first.status().as_u16(), 401 | 403) {
-        core.accounts.expire(StoreSite::Dlsite);
-    }
-    if !first.status().is_success() {
-        return Err(refused());
-    }
-    // One file comes straight away; a split work answers with a page instead.
-    if !header(&first, "content-type").unwrap_or_default().contains("text/html") {
-        let total = content_length(&first);
-        let file = save_named(&mut first, &url, staging, &format!("{work}.zip"), cancel, &mut |received| {
-            progress.report(received, total)
-        })?;
-        return Ok(vec![file]);
-    }
-    drop(first);
-    let page = match session_get(&jar, &format!("{base}/split/=/product_id/{work}.html"), Some(Duration::from_secs(30)))
-    {
-        Ok((mut response, _)) if response.status().is_success() => {
-            response.body_mut().read_to_string().unwrap_or_default()
+    session(core, |jar| {
+        let work = &game.id;
+        let base = format!("https://www.dlsite.com/{}/download", floor(work));
+        let refused = || anyhow!("DLsite would not send {work}. Check that you are signed in.");
+        let mut progress = ByteProgress::new(on_progress);
+        let (mut first, url) =
+            session_get(jar, &format!("{base}/=/product_id/{work}.html"), None).map_err(|_| refused())?;
+        if matches!(first.status().as_u16(), 401 | 403) {
+            core.accounts.expire(StoreSite::Dlsite);
         }
-        _ => String::new(),
-    };
-    let parts = parts(&page);
-    if parts.is_empty() {
-        bail!("DLsite did not offer a download for {work}.");
-    }
-    let mut files = Vec::new();
-    let mut done = 0;
-    for part in parts {
-        cancel.check()?;
-        let refused = || anyhow!("DLsite would not send part {part} of {work}.");
-        let (mut response, url) = session_get(&jar, &format!("{base}/=/number/{part}/product_id/{work}.html"), None)
-            .map_err(|_| refused())?;
-        if !response.status().is_success() {
+        if !first.status().is_success() {
             return Err(refused());
         }
-        let file = save_named(&mut response, &url, staging, &format!("{work}.part{part}"), cancel, &mut |received| {
-            progress.report(done + received, None)
-        })?;
-        done += std::fs::metadata(&file)?.len();
-        files.push(file);
-    }
-    Ok(files)
+        // One file comes straight away; a split work answers with a page instead.
+        if !header(&first, "content-type").unwrap_or_default().contains("text/html") {
+            let total = content_length(&first);
+            let file = save_named(&mut first, &url, staging, &format!("{work}.zip"), cancel, &mut |received| {
+                progress.report(received, total)
+            })?;
+            return Ok(vec![file]);
+        }
+        drop(first);
+        let page =
+            match session_get(jar, &format!("{base}/split/=/product_id/{work}.html"), Some(Duration::from_secs(30))) {
+                Ok((mut response, _)) if response.status().is_success() => {
+                    response.body_mut().read_to_string().unwrap_or_default()
+                }
+                _ => String::new(),
+            };
+        let parts = parts(&page);
+        if parts.is_empty() {
+            bail!("DLsite did not offer a download for {work}.");
+        }
+        let mut files = Vec::new();
+        let mut done = 0;
+        for part in parts {
+            cancel.check()?;
+            let refused = || anyhow!("DLsite would not send part {part} of {work}.");
+            let (mut response, url) = session_get(jar, &format!("{base}/=/number/{part}/product_id/{work}.html"), None)
+                .map_err(|_| refused())?;
+            if !response.status().is_success() {
+                return Err(refused());
+            }
+            let file =
+                save_named(&mut response, &url, staging, &format!("{work}.part{part}"), cancel, &mut |received| {
+                    progress.report(done + received, None)
+                })?;
+            done += std::fs::metadata(&file)?.len();
+            files.push(file);
+        }
+        Ok(files)
+    })
 }
 
 /// Unpacks a download into `dest`. One file unpacks as any download does. Parts need 7-Zip from
@@ -244,36 +251,48 @@ pub fn unpack_parts(files: &[PathBuf], dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The stored session, or the copy asking to sign in (DLsite needs adult content on).
-fn cookies(core: &Aperto) -> Result<CookieJar> {
+/// The stored session for `work`, or the copy asking to sign in (DLsite needs adult content on).
+/// Cookies DLsite renewed are saved afterward.
+fn session<T>(core: &Aperto, work: impl FnOnce(&mut CookieJar) -> Result<T>) -> Result<T> {
     let adult = core.store.read(|library| library.adult());
-    core.accounts
+    let mut jar = core
+        .accounts
         .cookies(StoreSite::Dlsite)?
         .filter(|_| adult)
-        .context("Turn on adult sexual content and sign in to DLsite in Settings first.")
+        .context("Turn on adult sexual content and sign in to DLsite in Settings first.")?;
+    let read = jar.clone();
+    let result = work(&mut jar);
+    core.accounts.keep_refreshed(StoreSite::Dlsite, &read, &jar)?;
+    result
 }
 
 /// A GET with the session's cookies, following redirects by hand so each address gets only the
 /// cookies meant for it. `timeout` is the whole request's limit (`None` for downloads: a stalled
 /// connection still fails after a minute). Returns the response and its final address.
-fn session_get(jar: &CookieJar, url: &str, timeout: Option<Duration>) -> Result<(Response<Body>, String)> {
-    let mut url = url.to_string();
+fn session_get(jar: &mut CookieJar, url: &str, timeout: Option<Duration>) -> Result<(Response<Body>, String)> {
+    let mut url = url::Url::parse(url)?;
     for _ in 0..10 {
         let mut request = net::agent(Duration::from_secs(30))
-            .get(&url)
+            .get(url.as_str())
             .config()
             .max_redirects(0)
             .max_redirects_will_error(false)
             .timeout_global(timeout)
             .timeout_per_read(Some(Duration::from_secs(60)))
             .build();
-        if let Some(cookie) = jar.header(&url) {
+        if let Some(cookie) = jar.header(url.as_str()) {
             request = request.header("Cookie", cookie);
         }
         let response = request.call()?;
+        // Cookies DLsite renews or sets on a redirect hop, as Electron's session keeps them.
+        for set in response.headers().get_all("set-cookie") {
+            if let Ok(set) = set.to_str() {
+                net::set_cookie(jar, &url, set, chrono::Utc::now().timestamp());
+            }
+        }
         let location = header(&response, "location").filter(|_| response.status().is_redirection());
-        let Some(location) = location else { return Ok((response, url)) };
-        url = url::Url::parse(&url)?.join(location)?.to_string();
+        let Some(location) = location else { return Ok((response, url.into())) };
+        url = url.join(location)?;
     }
     bail!("DLsite redirected too many times.")
 }

@@ -114,28 +114,67 @@ pub fn unarchive(
     let binary = press_binary().ok_or_else(|| anyhow!("Install Press to unarchive games."))?;
     let archive = fs::canonicalize(archive).context("This archive is no longer there.")?;
     let _lock = core.lock(&format!("archive:{}", archive.display()))?;
-    let folder = extract(&binary, &archive, password, cancel, on_progress)?;
+    core.scans.unarchiving.lock().unwrap().push((archive.clone(), cancel.clone()));
+    let result = unarchive_locked(core, &binary, &archive, password, cancel, on_progress);
+    core.scans.unarchiving.lock().unwrap().retain(|(path, _)| *path != archive);
+    result
+}
+
+/// [`unarchive`] once the archive is locked and counted as busy.
+fn unarchive_locked(
+    core: &Aperto,
+    binary: &Path,
+    archive: &Path,
+    password: Option<&str>,
+    cancel: &Cancel,
+    on_progress: OnProgress,
+) -> Result<PathBuf> {
+    let folder = extract(binary, archive, password, cancel, on_progress)?;
     let report = super::scan_games_folder(core, true)?;
     let (folder_text, archive_text) = (folder.to_string_lossy(), archive.to_string_lossy());
     let name = archive.file_name().unwrap_or_default().to_string_lossy();
+    let copy = report.iter().flat_map(|report| &report.duplicates).find(|copy| within(&copy.folder, &folder_text));
+    let mut copied = false;
     // The archive's entry is hidden once a game records it as its source.
     let recorded = core.store.update(|library| {
         let games: Vec<_> = library.games.iter_mut().filter(|game| within(&game.folder, &folder_text)).collect();
-        if games.is_empty() {
-            let copy =
-                report.iter().flat_map(|report| &report.duplicates).find(|copy| within(&copy.folder, &folder_text));
-            match copy {
-                Some(copy) => bail!("{name} holds a copy of {}, which is already in your library.", copy.of),
-                None => bail!("{name} was unarchived to {folder_text}, but Aperto found no game it can run in it."),
+        if !games.is_empty() {
+            for game in games {
+                game.source_archive = Some(archive_text.to_string());
             }
+            return Ok(folder.clone());
         }
-        for game in games {
-            game.source_archive = Some(archive_text.to_string());
-        }
-        Ok(())
+        let Some(copy) = copy else {
+            bail!("{name} was unarchived to {folder_text}, but Aperto found no game it can run in it.")
+        };
+        // A copy of a game already in the library (extracted by hand): that game records the
+        // archive instead, and the copy goes, so unarchiving again does not pile up copies.
+        copied = true;
+        let original = library
+            .game_mut(&copy.id)
+            .filter(|game| !game.removed)
+            .ok_or_else(|| anyhow!("{name} holds a copy of {}, which you removed from your library.", copy.of))?;
+        original.source_archive = Some(archive_text.to_string());
+        Ok(PathBuf::from(&original.folder))
     });
+    if copied {
+        let _ = fs::remove_dir_all(&folder);
+    }
     super::refresh_archives(core);
-    recorded.map(|()| folder)
+    recorded
+}
+
+/// Startup: removes the temporary folders of unarchives a quit or crash cut off. They are
+/// dot-folders, so nothing else would ever show or remove them.
+pub fn clean_temporary(core: &Aperto) {
+    let Some(folder) = core.store.read(|library| library.games_folder.clone()) else { return };
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(".aperto-unarchive-")
+            && let Err(error) = fs::remove_dir_all(entry.path())
+        {
+            log::warn!("Could not remove {}: {error}", entry.path().display());
+        }
+    }
 }
 
 /// Lists, extracts into a temporary folder beside the archive, checks, and publishes the result
@@ -161,9 +200,12 @@ fn extract(
     // A dot-folder, so a scan never picks up a half-extracted game.
     let temporary = parent.join(format!(".aperto-unarchive-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&temporary).context("Aperto could not create a folder beside the archive.")?;
-    let result = run_extraction(binary, archive, &temporary, password, cancel, on_progress)
-        .and_then(|()| check_links(&temporary))
-        .and_then(|()| publish(&temporary, parent, stem(&file_name)));
+    let result = run_extraction(binary, archive, &temporary, password, cancel, on_progress).and_then(|()| {
+        // Links are checked against what is published, which may be one folder inside.
+        let source = published_folder(&temporary)?;
+        check_links(&source)?;
+        publish(&source, parent, stem(&file_name))
+    });
     let _ = fs::remove_dir_all(&temporary);
     result
 }
@@ -225,6 +267,8 @@ fn check_listing(binary: &Path, archive: &Path, password: Option<&str>) -> Resul
             match key {
                 "Path" => path = Some(value),
                 "Encrypted" => encrypted |= value == "+",
+                // 7zz makes a hard link even to a file outside the destination (tar named .zip).
+                "Hard Link" if !value.is_empty() => return Err(unsafe_archive()),
                 _ => {}
             }
         }
@@ -320,17 +364,17 @@ fn lexical(path: &Path) -> PathBuf {
     clean
 }
 
-/// Refuses links that lead outside the extracted folder, and special files.
-fn check_links(temporary: &Path) -> Result<()> {
+/// Refuses links that lead outside `folder`, and special files.
+fn check_links(folder: &Path) -> Result<()> {
     let refuse = || anyhow!("This archive holds links that lead outside its folder, so Aperto will not unarchive it.");
-    for entry in walkdir::WalkDir::new(temporary).min_depth(1) {
+    for entry in walkdir::WalkDir::new(folder).min_depth(1) {
         let entry = entry.context("Aperto could not check the unarchived files.")?;
         let kind = entry.file_type();
         if kind.is_symlink() {
             let target = fs::read_link(entry.path())?;
             let resolved = fs::canonicalize(entry.path())
-                .unwrap_or_else(|_| lexical(&entry.path().parent().unwrap_or(temporary).join(&target)));
-            if target.is_absolute() || !resolved.starts_with(temporary) {
+                .unwrap_or_else(|_| lexical(&entry.path().parent().unwrap_or(folder).join(&target)));
+            if target.is_absolute() || !resolved.starts_with(folder) {
                 return Err(refuse());
             }
         } else if !kind.is_dir() && !kind.is_file() {
@@ -340,17 +384,16 @@ fn check_links(temporary: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Moves the extracted files to `name`, `name 2`, … beside the archive, never replacing a
-/// folder. A lone folder inside (most game archives hold one) is published itself, so the game
-/// does not sit one folder deeper than needed; a lone app bundle keeps its folder, so it stays
-/// an app.
-fn publish(temporary: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
+/// The folder to publish: a lone folder inside (most game archives hold one), so the game does
+/// not sit one folder deeper than needed, else the extracted folder itself. A lone app bundle
+/// keeps its folder, so it stays an app.
+fn published_folder(temporary: &Path) -> Result<PathBuf> {
     let entries: Vec<PathBuf> = fs::read_dir(temporary)?
         .flatten()
         .filter(|entry| !matches!(entry.file_name().to_str(), Some("__MACOSX" | ".DS_Store")))
         .map(|entry| entry.path())
         .collect();
-    let source = match entries.as_slice() {
+    Ok(match entries.as_slice() {
         [only]
             if only.is_dir()
                 && !only.is_symlink()
@@ -359,7 +402,11 @@ fn publish(temporary: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
             only.clone()
         }
         _ => temporary.to_path_buf(),
-    };
+    })
+}
+
+/// Moves `source` to `name`, `name 2`, … beside the archive, never replacing a folder.
+fn publish(source: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
     let from = CString::new(source.as_os_str().as_bytes())?;
     for number in 1.. {
         let target = parent.join(if number == 1 { name.to_string() } else { format!("{name} {number}") });
@@ -438,7 +485,19 @@ mod tests {
             let error = extract(&binary, &archive, None, &Cancel::new(), never()).unwrap_err();
             assert!(error.to_string().contains("will not unarchive"), "{name}: {error:#}");
         }
-        assert_eq!(crate::scan::names_in(&games), ["absolute.zip", "backslash.zip", "traversal.zip"]);
+        // A hard link can point anywhere, even in a tar that 7zz opens despite its name.
+        let source = games.join("src");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("a.txt"), "shared").unwrap();
+        fs::hard_link(source.join("a.txt"), source.join("b.txt")).unwrap();
+        let tar = games.join("hard.zip");
+        let made =
+            Command::new("/usr/bin/tar").current_dir(&source).arg("-cf").arg(&tar).args(["a.txt", "b.txt"]).status();
+        assert!(made.unwrap().success());
+        fs::remove_dir_all(&source).unwrap();
+        let error = extract(&binary, &tar, None, &Cancel::new(), never()).unwrap_err();
+        assert!(error.to_string().contains("will not unarchive"), "{error:#}");
+        assert_eq!(crate::scan::names_in(&games), ["absolute.zip", "backslash.zip", "hard.zip", "traversal.zip"]);
     }
 
     #[test]
@@ -456,11 +515,14 @@ mod tests {
         let folder = extract(&binary, &app, None, &Cancel::new(), never()).unwrap();
         assert_eq!(folder, games.join("Mac Game"));
         assert_eq!(fs::read_to_string(folder.join(framework).join("X")).unwrap(), "binary");
-        let escape = games.join("escape.zip");
-        zip(&escape, &[("ok.txt", "fine")], &[("up", "../..")]);
-        let error = extract(&binary, &escape, None, &Cancel::new(), never()).unwrap_err();
-        assert!(error.to_string().contains("lead outside"), "{error:#}");
-        assert_eq!(crate::scan::names_in(&games), ["Mac Game", "Mac Game.zip", "escape.zip"]);
+        // `Game/up -> ..` stays inside the extracted folder, but only `Game` is published.
+        for (name, folder, link) in [("escape.zip", "", "../.."), ("lone.zip", "Game/", "..")] {
+            let escape = games.join(name);
+            zip(&escape, &[(&format!("{folder}ok.txt"), "fine")], &[(&format!("{folder}up"), link)]);
+            let error = extract(&binary, &escape, None, &Cancel::new(), never()).unwrap_err();
+            assert!(error.to_string().contains("lead outside"), "{name}: {error:#}");
+        }
+        assert_eq!(crate::scan::names_in(&games), ["Mac Game", "Mac Game.zip", "escape.zip", "lone.zip"]);
     }
 
     #[test]

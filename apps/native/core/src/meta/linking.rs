@@ -122,13 +122,24 @@ pub fn apply_metadata(core: &Aperto, apply: ApplyMetadata) -> Result<()> {
             current.update = None;
         }
         current.tags = tags;
+        if apply.site == Site::F95 {
+            current.extra.remove(F95_UNLINKED);
+        }
         let link = Link { id: apply.match_id.clone(), title: apply.title.clone() };
         current.links.get_or_insert_default().set(apply.site, Some(link));
         Ok(())
     })
 }
 
-/// Removes one link; unlinking F95zone also drops `update`.
+/// Set on a game whose F95zone link the user removed: it isn't linked again by its name
+/// (f95-library-api.md §4.5, §6.2).
+const F95_UNLINKED: &str = "f95Unlinked";
+
+pub(super) fn f95_unlinked(game: &Game) -> bool {
+    game.extra.contains_key(F95_UNLINKED)
+}
+
+/// Removes one link; unlinking F95zone also drops `update` and stops matching it by name.
 pub fn unlink(core: &Aperto, id: &str, site: Site) -> Result<()> {
     core.game(id)?;
     core.store.update(|library| {
@@ -138,6 +149,7 @@ pub fn unlink(core: &Aperto, id: &str, site: Site) -> Result<()> {
         }
         if site == Site::F95 {
             game.update = None;
+            game.extra.insert(F95_UNLINKED.into(), true.into());
         }
         Ok(())
     })
@@ -170,7 +182,7 @@ pub fn auto_tag(core: &Aperto) -> Result<AutoTagReport> {
             }
             let query = model::search_name(&game.name);
             let matches = parallel(&shown, |site| match site {
-                Site::F95 => f95_match(&game.name).into_iter().collect(),
+                Site::F95 if !f95_unlinked(game) => f95_match(&game.name).into_iter().collect(),
                 site => search_site(*site, &query),
             });
             // F95zone's match already passed its own exact-name rule.
@@ -725,6 +737,10 @@ mod tests {
         assert_eq!(links.steam, Some(Link { id: "1".into(), title: "Lifeguard Holic".into() }));
         assert_eq!(open_source(&core, ID, Site::Steam).unwrap(), "https://store.steampowered.com/app/1/");
         assert_eq!(open_source(&core, ID, Site::F95).unwrap_err().to_string(), "This game is not linked to F95zone.");
+        // Update checks and Find tags don't link it again by name until the user links it.
+        assert!(f95_unlinked(&core.game(ID).unwrap()));
+        apply_metadata(&core, apply(Site::F95, "289735", &[])).unwrap();
+        assert!(!f95_unlinked(&core.game(ID).unwrap()));
     }
 
     #[test]

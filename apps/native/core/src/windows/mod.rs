@@ -54,7 +54,7 @@ fn sharing(core: &crate::Aperto, game: &Game, place: &Place) -> Vec<Game> {
 }
 
 /// `ps -axo <columns>` output. Stdout is a pipe, not a TTY, so BSD ps does not truncate commands.
-fn ps(columns: &str) -> Result<String> {
+pub(crate) fn ps(columns: &str) -> Result<String> {
     let output = Command::new("/bin/ps").args(["-axo", columns]).stderr(Stdio::null()).output()?;
     ensure!(output.status.success(), "ps exited with {}", output.status);
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())

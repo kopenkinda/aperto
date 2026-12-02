@@ -163,7 +163,7 @@ pub fn session_get(jar: &mut CookieJar, url: &str, timeout: Duration) -> Result<
 }
 
 /// Applies one `Set-Cookie` header received from `url` to the jar (RFC 6265, the parts stores use).
-fn set_cookie(jar: &mut CookieJar, url: &url::Url, header: &str, now: i64) {
+pub(crate) fn set_cookie(jar: &mut CookieJar, url: &url::Url, header: &str, now: i64) {
     let mut parts = header.split(';');
     let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else { return };
     let host = url.host_str().unwrap_or_default().to_ascii_lowercase();

@@ -80,7 +80,8 @@ fn check(core: &Aperto) -> Result<()> {
         .listed()
         .map(|game| (game.id.clone(), game.update.as_ref().map(|update| update.latest.clone())))
         .collect();
-    let unlinked: Vec<&Game> = library.listed().filter(|game| game.link(Site::F95).is_none()).collect();
+    let unlinked: Vec<&Game> =
+        library.listed().filter(|game| game.link(Site::F95).is_none() && !super::linking::f95_unlinked(game)).collect();
     let mut seen = HashSet::new();
     let threads: Vec<String> = library
         .listed()

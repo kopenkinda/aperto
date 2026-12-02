@@ -109,7 +109,7 @@ impl GamePage {
         );
     }
 
-    fn download_artwork(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn download_artwork(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.artwork_url.read(cx).value().trim().to_string();
         if !url.is_empty() {
             self.set_artwork(slot, ArtworkSource::Url(url), window, cx);

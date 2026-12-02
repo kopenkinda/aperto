@@ -151,6 +151,15 @@ impl Accounts {
         let text = jar.map(serde_json::to_string).transpose()?;
         self.set_credential(store, text.as_deref())
     }
+
+    /// Saves `jar`, the cookies `read` became while a store refreshed them, unless nothing changed
+    /// or a sign-in or sign-out replaced the credential meanwhile.
+    pub fn keep_refreshed(&self, store: StoreSite, read: &CookieJar, jar: &CookieJar) -> Result<()> {
+        if jar != read && self.cookies(store).ok().flatten().as_ref() == Some(read) {
+            self.set_cookies(store, Some(jar))?;
+        }
+        Ok(())
+    }
 }
 
 /// `errSecItemNotFound`.

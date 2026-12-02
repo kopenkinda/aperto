@@ -245,9 +245,7 @@ fn session<T>(core: &Aperto, work: impl FnOnce(&mut CookieJar) -> Result<T>) -> 
     };
     let read = jar.clone();
     let result = work(&mut jar);
-    if jar != read && core.accounts.cookies(StoreSite::Steam).ok().flatten().as_ref() == Some(&read) {
-        core.accounts.set_cookies(StoreSite::Steam, Some(&jar))?;
-    }
+    core.accounts.keep_refreshed(StoreSite::Steam, &read, &jar)?;
     result
 }
 
