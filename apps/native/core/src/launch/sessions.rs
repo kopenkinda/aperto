@@ -3,12 +3,19 @@
 //! bottle sharing checks, quit).
 
 use crate::Aperto;
-use crate::error::Result;
-use crate::launch::sandbox::SandboxPaths;
-use crate::model::{Game, Place};
+use crate::error::{Result, anyhow};
+use crate::launch::hooks;
+use crate::launch::sandbox::{self, SandboxPaths};
+use crate::model::{self, Game, HookEvent, Launch, Outcome, Place};
+use crate::store::Store;
+use crate::task::{Cancel, Notifier};
 use std::collections::HashMap;
+use std::io::Read;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 /// One running game.
 pub struct Session {
@@ -20,10 +27,17 @@ pub struct Session {
     pub stop: Option<Box<dyn FnOnce() + Send>>,
 }
 
+type SessionMap = Arc<Mutex<HashMap<String, Session>>>;
+
 /// Runtime map of running games by id, in [`Aperto::sessions`].
 #[derive(Default)]
 pub struct Sessions {
-    pub map: Mutex<HashMap<String, Session>>,
+    /// Shared with the threads that follow each game until it ends.
+    pub map: SessionMap,
+    /// Launches still preparing (start hook, Ren'Py or mkxp-z downloads): Stop cancels them.
+    pub(crate) preparing: Mutex<HashMap<String, Cancel>>,
+    /// A start hook's problem, by game, for the launch record about to be written.
+    pub(crate) start_problems: Mutex<HashMap<String, String>>,
 }
 
 impl Sessions {
@@ -47,8 +61,32 @@ impl Sessions {
         map.iter().filter(|(id, session)| *id != except && session.place.as_ref() == Some(place)).map(|(id, _)| id.clone()).collect()
     }
 
+    /// Stops one game: marks it stopped and ends it, or cancels its launch while that is still
+    /// preparing. Nothing when it is neither.
+    pub(crate) fn stop(&self, id: &str) {
+        let stop = self.map.lock().unwrap().get_mut(id).map(|session| {
+            session.stopped = true;
+            session.stop.take()
+        });
+        match stop {
+            Some(stop) => {
+                if let Some(stop) = stop {
+                    stop();
+                }
+            }
+            None => {
+                if let Some(cancel) = self.preparing.lock().unwrap().get(id) {
+                    cancel.cancel();
+                }
+            }
+        }
+    }
+
     /// Marks every session stopped and signals it, without waiting (quit has ~200 ms).
     pub fn stop_all(&self) {
+        for cancel in self.preparing.lock().unwrap().values() {
+            cancel.cancel();
+        }
         let stops: Vec<_> = self
             .map
             .lock()
@@ -83,11 +121,245 @@ pub struct StartOptions {
     pub stop: Option<Box<dyn FnOnce(u32) + Send>>,
 }
 
+/// What a session's own thread needs after `start` returned: the core is only borrowed.
+#[derive(Clone)]
+struct Tracker {
+    store: Arc<Store>,
+    map: SessionMap,
+    notifier: Notifier,
+}
+
+impl Tracker {
+    fn new(core: &Aperto) -> Self {
+        Tracker { store: Arc::clone(&core.store), map: Arc::clone(&core.sessions.map), notifier: core.notifier.clone() }
+    }
+
+    fn register(&self, game_id: &str, session: Session) {
+        self.map.lock().unwrap().insert(game_id.to_string(), session);
+        self.notifier.changed();
+    }
+
+    /// Takes the game off the running list; true when Stop ended it.
+    fn unregister(&self, game_id: &str) -> bool {
+        let session = self.map.lock().unwrap().remove(game_id);
+        self.notifier.changed();
+        session.is_some_and(|session| session.stopped)
+    }
+
+    /// Records how a launch ended and adds its time to the game's playtime, then (with `hook`)
+    /// runs the gameEnd hook.
+    fn finish(&self, launch_id: &str, outcome: Outcome, detail: String, log: String, hook: bool) {
+        let saved = self.store.update(|library| {
+            let Some(launch) = library.launches.iter_mut().find(|launch| launch.id == launch_id) else {
+                return Ok(None);
+            };
+            launch.ended_at = Some(model::now_iso());
+            launch.outcome = outcome;
+            launch.detail = detail;
+            launch.log = [launch.log.as_str(), log.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+            let finished = launch.clone();
+            // A first total from the history already includes this launch.
+            let total = library.game(&finished.game_id).map(|game| match game.playtime {
+                None => model::playtime(game, &library.launches),
+                Some(playtime) => playtime + model::launch_seconds(&finished),
+            });
+            if let (Some(total), Some(game)) = (total, library.game_mut(&finished.game_id)) {
+                game.playtime = Some(total);
+            }
+            Ok(Some(finished.game_id))
+        });
+        match saved {
+            Ok(Some(game_id)) if hook => {
+                if let Some(game) = self.store.read(|library| library.game(&game_id).cloned()) {
+                    hooks::game_hook(&self.store, HookEvent::GameEnd, &game);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                log::warn!("Could not save launch result: {error:#}");
+                self.notifier.changed();
+            }
+        }
+    }
+}
+
+/// Adds a running launch to the history, led by the start hook's problem if it had one.
+fn record_launch(core: &Aperto, game: &Game, runtime: &str, flags: Vec<String>, sandboxed: bool) -> Result<(String, String)> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let started_at = model::now_iso();
+    let log = core.sessions.start_problems.lock().unwrap().get(&game.id).cloned().unwrap_or_default();
+    let launch = Launch {
+        id: id.clone(),
+        game_id: game.id.clone(),
+        runtime: runtime.to_string(),
+        started_at: started_at.clone(),
+        flags,
+        sandboxed: Some(sandboxed),
+        ended_at: None,
+        outcome: Outcome::Running,
+        detail: String::new(),
+        log,
+        extra: Default::default(),
+    };
+    core.store.update(|library| {
+        library.launches.insert(0, launch);
+        library.launches.truncate(model::LAUNCH_HISTORY);
+        Ok(())
+    })?;
+    Ok((id, started_at))
+}
+
+/// Sets when the game was last played and counts the play. The new launch is already in the
+/// history, so a first count from it includes this one.
+fn count_play(core: &Aperto, game_id: &str, started_at: &str) {
+    let counted = core.store.update(|library| {
+        let history = library.launches.iter().filter(|launch| launch.game_id == game_id).count() as i64;
+        let game = library.game_mut(game_id).ok_or_else(|| anyhow!("This game is no longer in the library."))?;
+        game.last_played = Some(started_at.to_string());
+        game.plays = Some(game.plays.map_or(history, |plays| plays + 1));
+        Ok(())
+    });
+    if let Err(error) = counted {
+        log::warn!("Could not count the play: {error:#}");
+    }
+}
+
+/// `SIGTERM`-style name of a signal.
+pub(crate) fn signal_name(signal: i32) -> String {
+    let name = match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGUSR1 => "SIGUSR1",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGUSR2 => "SIGUSR2",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        libc::SIGXCPU => "SIGXCPU",
+        _ => return format!("signal {signal}"),
+    };
+    name.to_string()
+}
+
+/// Sends a signal to a process.
+pub(crate) fn signal(pid: u32, signal: i32) {
+    // SAFETY: kill has no memory effects; a stale pid only makes it fail.
+    unsafe {
+        libc::kill(pid as libc::pid_t, signal);
+    }
+}
+
+/// Keeps the last 65536 characters of the output.
+fn append_log(log: &Mutex<String>, chunk: &[u8]) {
+    let mut log = log.lock().unwrap();
+    log.push_str(&String::from_utf8_lossy(chunk));
+    let excess = log.chars().count().saturating_sub(65536);
+    if let Some((cut, _)) = log.char_indices().nth(excess).filter(|_| excess > 0) {
+        log.drain(..cut);
+    }
+}
+
 /// Writes the launch record, spawns, registers the session, counts the play, and finishes it in
 /// the background on `close` or `exit` + 1 s (64 KiB log tail, outcome, playtime, gameEnd hook).
 pub fn start(core: &Aperto, game: &Game, options: StartOptions) -> Result<()> {
-    let _ = (core, game, options);
-    todo!("launch")
+    let StartOptions { runtime, program, args, env, sandbox, flags, place, exit_code, stop } = options;
+    let sandbox = sandbox.filter(|_| game.kind().sandboxable() && game.sandbox_on());
+    // The history keeps the game's own arguments; the sandbox wrapper only adds its rules.
+    let (program, command_args) = match &sandbox {
+        Some(paths) => sandbox::command(paths, &program, &args),
+        None => (program, args.clone()),
+    };
+    let (launch_id, started_at) = record_launch(core, game, &runtime, flags.unwrap_or(args), sandbox.is_some())?;
+    let tracker = Tracker::new(core);
+    let spawned = Command::new(&program)
+        .args(&command_args)
+        .current_dir(&game.root)
+        .envs(env)
+        .env_remove("NW_PRE_ARGS")
+        .env_remove("NODE_OPTIONS")
+        .env_remove("NODE_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            // The launch command runs the gameEnd hook for every failed launch, so not here.
+            let detail = error.to_string();
+            tracker.finish(&launch_id, Outcome::Failed, detail.clone(), String::new(), false);
+            return Err(anyhow!(detail));
+        }
+    };
+    let pid = child.id();
+    let stop: Box<dyn FnOnce() + Send> = match stop {
+        Some(stop) => Box::new(move || stop(pid)),
+        None => Box::new(move || signal(pid, libc::SIGTERM)),
+    };
+    tracker.register(&game.id, Session { place, stopped: false, stop: Some(stop) });
+
+    let log = Arc::new(Mutex::new(String::new()));
+    let (closed, output_closed) = mpsc::channel::<()>();
+    let streams: [Option<Box<dyn Read + Send>>; 2] = [
+        child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
+        child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
+    ];
+    for mut stream in streams.into_iter().flatten() {
+        let (log, closed) = (Arc::clone(&log), closed.clone());
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 16384];
+            while let Ok(read) = stream.read(&mut buffer)
+                && read > 0
+            {
+                append_log(&log, &buffer[..read]);
+            }
+            let _ = closed.send(());
+        });
+    }
+    drop(closed);
+    let game_id = game.id.clone();
+    std::thread::spawn(move || {
+        let status = child.wait();
+        let stopped = tracker.unregister(&game_id);
+        // What a game started can hold its output open long after it exits, as a bottle's Wine
+        // server does until the bottle shuts down, so the log gets a second and no longer.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for _ in 0..2 {
+            if output_closed.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_err() {
+                break;
+            }
+        }
+        let log = log.lock().unwrap().clone();
+        let (outcome, detail) = match status {
+            Err(error) => (Outcome::Failed, error.to_string()),
+            Ok(status) => {
+                let signal = status.signal();
+                let mut code = status.code();
+                if code == Some(0)
+                    && let Some(exit_code) = exit_code
+                {
+                    code = exit_code();
+                }
+                let failed = code != Some(0) || signal.is_some();
+                let detail = match signal {
+                    Some(signal) => format!("Process ended with {}.", signal_name(signal)),
+                    None => format!("Process exited with code {}.", code.map_or("unknown".into(), |code| code.to_string())),
+                };
+                (if failed { Outcome::Failed } else { Outcome::Ended }, detail)
+            }
+        };
+        let outcome = if stopped { Outcome::Stopped } else { outcome };
+        tracker.finish(&launch_id, outcome, detail, log, true);
+    });
+    count_play(core, &game.id, &started_at);
+    Ok(())
 }
 
 /// How to follow a game that Steam starts (spec launch.md §5.5).
@@ -102,9 +374,175 @@ pub struct FollowOptions {
     pub stop: Box<dyn FnOnce() + Send>,
 }
 
+/// Command lines of every process, lowercased; none when `ps` fails.
+fn processes() -> Vec<String> {
+    Command::new("/bin/ps")
+        .args(["-axo", "command="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).lines().map(str::to_lowercase).collect())
+        .unwrap_or_default()
+}
+
 /// Spawns the Steam launcher, then polls `ps` every 2 s: seen then gone twice = ended; never seen
 /// in 180 s = failed.
-pub fn follow_steam(core: &Aperto, game: &Game, launcher: std::process::Command, options: FollowOptions) -> Result<()> {
-    let _ = (core, game, launcher, options);
-    todo!("launch")
+///
+/// Steam may first need to start, sign in, or update the game, so the game has three minutes to
+/// appear. A launcher often hands over to the game, so two empty checks in a row mean it closed.
+pub fn follow_steam(core: &Aperto, game: &Game, mut launcher: std::process::Command, options: FollowOptions) -> Result<()> {
+    let mut child = launcher.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
+    std::thread::spawn(move || child.wait());
+    let FollowOptions { runtime, flags, place, client, matches, stop } = options;
+    let (launch_id, started_at) = record_launch(core, game, &runtime, flags, false)?;
+    let tracker = Tracker::new(core);
+    tracker.register(&game.id, Session { place, stopped: false, stop: Some(stop) });
+    count_play(core, &game.id, &started_at);
+    let game_id = game.id.clone();
+    std::thread::spawn(move || {
+        let stopped = || tracker.map.lock().unwrap().get(&game_id).is_none_or(|session| session.stopped);
+        let (mut seen, mut misses, mut waited) = (false, 0, Duration::ZERO);
+        while !stopped() {
+            // Every line goes through the matcher, which may remember what it saw.
+            if processes().iter().filter(|line| matches(line)).count() > 0 {
+                seen = true;
+                misses = 0;
+            } else if seen {
+                misses += 1;
+                if misses >= 2 {
+                    break;
+                }
+            } else if waited >= Duration::from_secs(180) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            waited += Duration::from_secs(2);
+        }
+        let stopped = tracker.unregister(&game_id);
+        let (outcome, detail) = if stopped {
+            (Outcome::Stopped, "Stopped from Aperto.".to_string())
+        } else if seen {
+            (Outcome::Ended, "The game closed.".to_string())
+        } else {
+            (
+                Outcome::Failed,
+                format!("The game did not start within 3 minutes. {client} may need you to sign in or finish an update."),
+            )
+        };
+        tracker.finish(&launch_id, outcome, detail, String::new(), true);
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const ID: &str = "0c7b4a4e-7d2b-4e43-9c41-3f1f2a6b9d10";
+
+    fn library_with_game(root: &std::path::Path) -> String {
+        format!(
+            r#"{{"version":1,"games":[{{"id":"{ID}","folder":"{0}","root":"{0}","name":"Moon Road","tags":[],"artwork":null,"runtime":"0.100.0","flags":[],"addedAt":"2026-01-01T00:00:00.000Z","lastPlayed":null,"removed":false}}],"runtimes":[],"launches":[],"backups":[]}}"#,
+            root.display()
+        )
+    }
+
+    fn latest(core: &Aperto) -> Launch {
+        core.store.read(|library| library.launches[0].clone())
+    }
+
+    fn wait_until_finished(core: &Aperto) -> Launch {
+        for _ in 0..200 {
+            let launch = latest(core);
+            if launch.outcome != Outcome::Running {
+                return launch;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the session never finished");
+    }
+
+    /// A shell script stands in for the NW.js runtime: no real game runs.
+    #[test]
+    fn records_how_sessions_end_and_counts_plays_and_playtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let root = dir.path().join("game");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("library.json"), library_with_game(&root)).unwrap();
+        let core = Aperto::open(&data).unwrap();
+        let runtime = dir.path().join("runtime/nwjs");
+        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        let write_runtime = |script: &str| {
+            std::fs::write(&runtime, script).unwrap();
+            std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let options = |sandboxed: bool| StartOptions {
+            runtime: "0.100.0".into(),
+            program: runtime.clone(),
+            args: vec!["--user-data-dir=/x".into(), root.display().to_string()],
+            env: vec![],
+            sandbox: sandboxed.then(|| SandboxPaths { run: vec!["/usr/bin".into()], read: vec![], write: vec![root.clone()] }),
+            flags: None,
+            place: None,
+            exit_code: None,
+            stop: None,
+        };
+        write_runtime("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 0\n");
+
+        // The sandbox only lets the runtime's own programs start, so the stand-in cannot run in it.
+        start(&core, &core.game(ID).unwrap(), options(true)).unwrap();
+        let launch = wait_until_finished(&core);
+        assert_eq!((launch.outcome, launch.sandboxed), (Outcome::Failed, Some(true)));
+
+        core.sessions.start_problems.lock().unwrap().insert(ID.into(), "The start hook failed.".into());
+        start(&core, &core.game(ID).unwrap(), options(false)).unwrap();
+        core.sessions.start_problems.lock().unwrap().clear();
+        let launch = wait_until_finished(&core);
+        assert_eq!((launch.outcome, launch.sandboxed), (Outcome::Ended, Some(false)));
+        assert_eq!(launch.flags, ["--user-data-dir=/x".to_string(), root.display().to_string()]);
+        assert!(launch.log.starts_with("The start hook failed.\n\n--user-data-dir=/x\n"));
+        assert!(launch.log.contains(&root.display().to_string()));
+
+        write_runtime("#!/bin/sh\nprintf 'failed fixture' >&2\nexit 2\n");
+        start(&core, &core.game(ID).unwrap(), options(false)).unwrap();
+        let launch = wait_until_finished(&core);
+        assert_eq!(launch.outcome, Outcome::Failed);
+        assert_eq!(launch.detail, "Process exited with code 2.");
+        assert_eq!(launch.log, "failed fixture");
+
+        let game = core.game(ID).unwrap();
+        assert_eq!(game.plays, Some(3));
+        assert_eq!(game.last_played.as_deref(), Some(launch.started_at.as_str()));
+        let history: f64 = core.store.read(|library| library.launches.iter().map(model::launch_seconds).sum());
+        assert!((game.playtime.unwrap() - history).abs() < 1e-9);
+        assert!(!core.sessions.is_running(ID));
+    }
+
+    #[test]
+    fn stop_ends_the_session_as_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("library.json"), library_with_game(dir.path())).unwrap();
+        let core = Aperto::open(&data).unwrap();
+        let options = StartOptions {
+            runtime: "macOS".into(),
+            program: "/bin/sleep".into(),
+            args: vec!["30".into()],
+            env: vec![],
+            sandbox: None,
+            flags: None,
+            place: None,
+            exit_code: None,
+            stop: None,
+        };
+        start(&core, &core.game(ID).unwrap(), options).unwrap();
+        assert!(core.sessions.is_running(ID));
+        core.sessions.stop(ID);
+        let launch = wait_until_finished(&core);
+        assert_eq!((launch.outcome, launch.detail.as_str()), (Outcome::Stopped, "Process ended with SIGTERM."));
+    }
 }
