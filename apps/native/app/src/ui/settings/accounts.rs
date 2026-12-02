@@ -1,0 +1,269 @@
+//! One store account row (spec: ui-settings.md §3), used by Settings > Accounts and by Add games
+//! for a store that is not signed in. It reads only the snapshot's `AccountState`.
+
+use super::widgets::{self, TaskState, field, hint};
+use crate::platform::webview;
+use crate::state::AppState;
+use aperto_core::accounts::{self, AccountState};
+use aperto_core::model::StoreSite;
+use aperto_core::stores;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::base::TestTextExt as _;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
+use gpui_kit::{prelude::*, *};
+
+const ITCH_KEYS_PAGE: &str = "https://itch.io/user/settings/api-keys";
+const NO_FOLDER: &str = "Choose a games folder above to download games into.";
+const EXPIRED: &str = "Session expired. Sign in again.";
+
+pub struct AccountRow {
+    pub store: StoreSite,
+    /// Settings offers "Your games"; Add games already shows them.
+    library_button: bool,
+    task: Entity<TaskState>,
+    state: Entity<AppState>,
+    /// itch.io's API key field.
+    key: Option<Entity<InputState>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AccountRow {
+    pub fn new(store: StoreSite, library_button: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = AppState::global(cx);
+        let task = cx.new(|_| TaskState::default());
+        let mut subscriptions = vec![cx.observe(&state, |_, _, cx| cx.notify()), cx.observe(&task, |_, _, cx| cx.notify())];
+        let key = (store == StoreSite::Itch).then(|| {
+            let key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("API key"));
+            subscriptions.push(cx.subscribe_in(&key, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.itch_sign_in(window, cx),
+                _ => {}
+            }));
+            key
+        });
+        Self { store, library_button, task, state, key, _subscriptions: subscriptions }
+    }
+
+    fn key_text(&self, cx: &App) -> String {
+        self.key.as_ref().map(|key| key.read(cx).value().to_string()).unwrap_or_default()
+    }
+
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        let store = self.store;
+        let Some(page) = accounts::sign_in_page(store) else { return };
+        let state = self.state.clone();
+        let task = self.task.clone();
+        task.update(cx, |task, cx| {
+            task.busy = true;
+            task.error = None;
+            cx.notify();
+        });
+        cx.spawn(async move |_, cx| {
+            let result = async {
+                if store == StoreSite::Epic {
+                    // Legendary is fetched and verified before Epic's page opens.
+                    state.update(cx, |s, cx| s.command(cx, |core| stores::epic::legendary(core).map(drop))).await?;
+                }
+                let Some(result) = cx.update(|cx| webview::sign_in(page, cx)).await else { return Ok(()) };
+                state.update(cx, |s, cx| s.command(cx, move |core| accounts::finish_sign_in(core, store, result))).await
+            }
+            .await;
+            task.update(cx, |task, cx| {
+                task.busy = false;
+                task.error = result.err().and_then(|error| widgets::shown_error(&error));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let store = self.store;
+        widgets::run(&self.task, cx, move |core| accounts::sign_out(core, store), move |(), cx| {
+            if let Some(page) = accounts::sign_in_page(store) {
+                webview::clear_data(page.data_store, cx);
+            }
+        });
+    }
+
+    fn itch_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.key_text(cx);
+        if key.trim().is_empty() || self.task.read(cx).busy {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let window = window.window_handle();
+        widgets::run(&self.task, cx, move |core| stores::itch::sign_in(core, &key), move |(), cx| {
+            window
+                .update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        if let Some(key) = &this.key {
+                            key.update(cx, |key, cx| key.set_value("", window, cx));
+                        }
+                    })
+                    .ok();
+                })
+                .ok();
+        });
+    }
+
+    fn your_games(&self, window: &mut Window, cx: &mut App) {
+        let store = self.store;
+        window.close_dialog(cx);
+        crate::ui::add_games::open(Some(store), window, cx);
+    }
+
+    fn signed_in(&self, name: &str, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
+        let store = self.store;
+        let busy = self.task.read(cx).busy;
+        let has_folder = self.state.read(cx).snapshot.library.games_folder.is_some();
+        let control = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("Signed in as ")
+                    .child(div().font_weight(FontWeight::MEDIUM).child(name.to_string()))
+                    .flex()
+                    .test_text(format!("Signed in as {name}")),
+            )
+            .when(self.library_button, |row| {
+                row.child(
+                    Button::new(("your-games", store as usize))
+                        .outline()
+                        .icon(IconName::Download)
+                        .label("Your games")
+                        .on_click(cx.listener(|this, _, window, cx| this.your_games(window, cx))),
+                )
+            })
+            .child(
+                Button::new(("sign-out", store as usize))
+                    .ghost()
+                    .label("Sign out")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+            );
+        let copy = if store == StoreSite::Steam || has_folder { signed_in_hint(store) } else { NO_FOLDER };
+        // Electron's itch.io row dropped its error (SUSPECT); every store shows it here.
+        let error = self.task.read(cx).error.clone();
+        (control.into_any_element(), Some(hint(error.unwrap_or_else(|| copy.to_string()))))
+    }
+
+    fn sign_in_button(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store;
+        let busy = self.task.read(cx).busy;
+        div()
+            .flex()
+            .child(
+                Button::new(("sign-in", store as usize))
+                    .outline()
+                    .map(|button| if busy { button.loading(true) } else { button.child(widgets::store_logo(store, px(14.))) })
+                    .label(format!("Sign in to {}", store.label()))
+                    .disabled(busy || disabled)
+                    .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
+            )
+            .into_any_element()
+    }
+
+    fn itch_form(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.task.read(cx).busy;
+        let blank = self.key_text(cx).trim().is_empty();
+        let Some(key) = &self.key else { return div().into_any_element() };
+        div()
+            .flex()
+            .gap_2()
+            .child(div().flex_1().child(Input::new(key).id("itch-key").disabled(disabled)))
+            .child(
+                Button::new("itch-sign-in")
+                    .primary()
+                    .loading(busy)
+                    .label("Sign in")
+                    .disabled(busy || blank || disabled)
+                    .on_click(cx.listener(|this, _, window, cx| this.itch_sign_in(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn itch_hint(cx: &App) -> AnyElement {
+        let link = "itch.io’s API keys page ↗";
+        let before = "Make a key on ";
+        let text = format!(
+            "{before}{link} with “Generate new API key”, then paste it here to download the games you own. It is kept in the Keychain."
+        );
+        let range = before.len()..before.len() + link.len();
+        let style = HighlightStyle {
+            underline: Some(UnderlineStyle { thickness: px(1.), ..Default::default() }),
+            color: Some(cx.theme().muted_foreground),
+            ..Default::default()
+        };
+        InteractiveText::new("itch-keys-page", StyledText::new(text.clone()).with_highlights([(range.clone(), style)]))
+            .on_click(vec![range], |_, _, cx| cx.open_url(ITCH_KEYS_PAGE))
+            .test_text(text)
+            .into_any_element()
+    }
+}
+
+fn signed_in_hint(store: StoreSite) -> &'static str {
+    match store {
+        StoreSite::Steam => {
+            "Installing asks Steam to install the game: Steam for Mac when the game has a Mac version, else the Steam in a CrossOver bottle. It joins the library when Steam finishes."
+        }
+        StoreSite::Epic => {
+            "Games install through Legendary into the games folder: the Mac version when there is one, else the Windows one for CrossOver. Games that check Epic's servers at launch may not start outside Epic."
+        }
+        StoreSite::Gog => {
+            "Games you download go into the games folder and are linked to their GOG pages. Mac installers are unpacked; Windows ones install in the default CrossOver bottle."
+        }
+        StoreSite::Dlsite => {
+            "Games you download go into the games folder and are linked to their DLsite pages. Large works come in parts, which need 7-Zip from Homebrew to join."
+        }
+        StoreSite::Itch => "Games you download go into the games folder and are linked to their itch.io pages.",
+    }
+}
+
+fn signed_out_hint(store: StoreSite) -> &'static str {
+    match store {
+        StoreSite::Steam => "Sign in on Steam's own page to install the games you own from here.",
+        StoreSite::Epic => {
+            "Sign in on Epic's own page to install the games you own. Aperto downloads Legendary, the open-source Epic client, to do it."
+        }
+        StoreSite::Gog => "Sign in on GOG's own page to download the games you own.",
+        StoreSite::Dlsite => "Sign in on DLsite's own page to download the games you bought.",
+        StoreSite::Itch => "",
+    }
+}
+
+impl Render for AccountRow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.store;
+        let account = self.state.read(cx).snapshot.account(store);
+        let error = self.task.read(cx).error.clone();
+        let itch = store == StoreSite::Itch;
+        let (control, hint_element) = match &account {
+            AccountState::SignedIn { name } => self.signed_in(name, cx),
+            AccountState::Checking => {
+                let control = if itch { self.itch_form(true, cx) } else { self.sign_in_button(true, cx) };
+                (control, Some(hint("Checking…")))
+            }
+            AccountState::Expired { .. } => {
+                let control = if itch { self.itch_form(false, cx) } else { self.sign_in_button(false, cx) };
+                (control, Some(hint(error.unwrap_or_else(|| EXPIRED.to_string()))))
+            }
+            AccountState::SignedOut if itch => {
+                let control = self.itch_form(false, cx);
+                (control, Some(error.map_or_else(|| Self::itch_hint(cx), hint)))
+            }
+            AccountState::SignedOut => {
+                let control = self.sign_in_button(false, cx);
+                (control, Some(hint(error.unwrap_or_else(|| signed_out_hint(store).to_string()))))
+            }
+        };
+        div().id(("account", store as usize)).child(field("Account", control, hint_element, cx))
+    }
+}
