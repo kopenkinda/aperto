@@ -14,7 +14,8 @@
 //! - Epic: Legendary's own config in `<data>/legendary` (no Keychain item).
 
 use crate::Aperto;
-use crate::error::{Context, Result};
+use crate::error::{Context, Result, bail};
+use crate::stores;
 use crate::model::StoreSite;
 use crate::task::Notifier;
 use serde::{Deserialize, Serialize};
@@ -274,17 +275,95 @@ pub fn sign_in_page(store: StoreSite) -> Option<SignInPage> {
 /// Checks one store's stored credential with the store and sets its state. Network errors keep
 /// the account signed in (never report "signed out" for an outage). Owner: stores-a.
 pub fn verify(core: &Aperto, store: StoreSite) -> Result<()> {
-    let _ = (core, store);
-    todo!("stores-a: dispatch to stores::<store>::verify and set the state")
+    let previous = core.accounts.state(store);
+    let checked = match has_credential(core, store) {
+        Ok(false) => Ok(AccountState::SignedOut),
+        Ok(true) => match store {
+            StoreSite::Steam => stores::steam::verify(core),
+            StoreSite::Epic => stores::epic::verify(core),
+            StoreSite::Gog => stores::gog::verify(core),
+            StoreSite::Itch => stores::itch::verify(core),
+            StoreSite::Dlsite => stores::dlsite::verify(core),
+        },
+        Err(error) => {
+            // An unreadable credential cannot sign anything in; signing in again replaces it.
+            log::warn!("The {} credential could not be read: {error:#}", store.as_str());
+            Ok(AccountState::SignedOut)
+        }
+    };
+    apply(core, store, &previous, settled(store, &previous, checked));
+    Ok(())
+}
+
+/// Whether a store has a credential at all (Epic: Legendary's signed-in user file).
+fn has_credential(core: &Aperto, store: StoreSite) -> Result<bool> {
+    Ok(match store {
+        StoreSite::Epic => stores::epic::user_file(core).exists(),
+        _ => core.accounts.credential(store)?.is_some(),
+    })
+}
+
+/// The state a check leaves: what the store said, or, when it could not be asked, the last known
+/// state (an account with a credential counts as signed in until a store refuses it).
+fn settled(store: StoreSite, previous: &AccountState, checked: Result<AccountState>) -> AccountState {
+    match checked {
+        Ok(state) => state,
+        Err(error) => {
+            log::warn!("Could not check the {} account: {error:#}", store.as_str());
+            match previous {
+                AccountState::SignedIn { .. } | AccountState::Expired { .. } => previous.clone(),
+                _ => AccountState::SignedIn { name: fallback_name(store) },
+            }
+        }
+    }
+}
+
+/// Sets a checked state unless a sign-in, sign-out or refusal changed the state while the check
+/// ran: that newer state wins over a check of the old credential.
+fn apply(core: &Aperto, store: StoreSite, previous: &AccountState, state: AccountState) {
+    if core.accounts.state(store) != *previous {
+        return;
+    }
+    if !state.is_signed_in() {
+        core.stores.forget_owned(store);
+    }
+    core.accounts.set(store, state);
+}
+
+/// The name shown when the store cannot say who is signed in (Electron's fallback copy).
+pub(crate) fn fallback_name(store: StoreSite) -> String {
+    let store = match store {
+        StoreSite::Epic => "Epic",
+        store => store.label(),
+    };
+    format!("your {store} account")
+}
+
+/// Marks an account refused by its store, and drops the owned list read with it.
+pub(crate) fn refused(core: &Aperto, store: StoreSite) {
+    core.stores.forget_owned(store);
+    core.accounts.expire(store);
 }
 
 /// Startup: imports Electron secrets once (see [`import_electron_secrets`]), then verifies every
-/// store. Runs in the background. STARTUP PATH: until stores-a implements it, this only marks
-/// every store signed out so the app runs.
+/// store. Runs in the background. STARTUP PATH: never panics.
 pub fn verify_all(core: &Aperto) -> Result<()> {
-    for store in StoreSite::ALL {
-        core.accounts.set(store, AccountState::SignedOut);
+    stores::downloads::clean_staging(core);
+    if let Err(error) = import_electron_secrets(core) {
+        log::warn!("Could not import the Electron app's sign-ins: {error:#}");
     }
+    // Each store answers on its own time; one slow store does not hold up the others.
+    std::thread::scope(|scope| {
+        let checks: Vec<_> =
+            StoreSite::ALL.into_iter().map(|store| (store, scope.spawn(move || verify(core, store)))).collect();
+        for (store, check) in checks {
+            match check.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => log::warn!("Could not check the {} account: {error:#}", store.as_str()),
+                Err(_) => log::warn!("Checking the {} account failed", store.as_str()),
+            }
+        }
+    });
     Ok(())
 }
 
@@ -292,21 +371,45 @@ pub fn verify_all(core: &Aperto) -> Result<()> {
 /// state, and drops the store's cached owned list. Owner: stores-a (dispatch), per-store logic in
 /// each store module.
 pub fn finish_sign_in(core: &Aperto, store: StoreSite, result: SignInResult) -> Result<()> {
-    let _ = (core, store, result);
-    todo!("stores-a")
+    // Nothing read with a previous account may serve the new one.
+    core.stores.forget_owned(store);
+    let finished = match store {
+        StoreSite::Steam => stores::steam::finish_sign_in(core, result),
+        StoreSite::Epic => stores::epic::finish_sign_in(core, &result.url),
+        StoreSite::Gog => {
+            *core.stores.gog.access.lock().unwrap() = None;
+            stores::gog::finish_sign_in(core, &result.url)
+        }
+        StoreSite::Dlsite => stores::dlsite::finish_sign_in(core, result),
+        StoreSite::Itch => bail!("itch.io signs in with an API key."),
+    };
+    core.stores.forget_owned(store);
+    finished
 }
 
 /// DLsite's poll: whether these cookies are signed in.
 pub fn poll_signed_in(store: StoreSite, cookies: &CookieJar) -> bool {
-    let _ = (store, cookies);
-    todo!("stores-a: StoreSite::Dlsite => stores::dlsite::signed_in")
+    store == StoreSite::Dlsite && stores::dlsite::signed_in(cookies)
 }
 
-/// Signs out: deletes the credential (Epic: `legendary auth --delete`), sets `SignedOut`, drops
-/// the cached owned list. The app then clears the store's web data store. Owner: stores-a.
+/// Signs out: stops the store's downloads, deletes the credential (Epic: Legendary's sign-in),
+/// forgets GOG's access token, sets `SignedOut`, and drops the cached owned list. The sign-in
+/// window keeps no web data, so nothing of the session is left. Owner: stores-a.
 pub fn sign_out(core: &Aperto, store: StoreSite) -> Result<()> {
-    let _ = (core, store);
-    todo!("stores-a")
+    // A download keeps going with the credential it read; signing out stops it.
+    for download in core.downloads.list().iter().filter(|download| download.site == store) {
+        core.downloads.stop(store, &download.game_id);
+    }
+    match store {
+        StoreSite::Epic => stores::epic::sign_out(core)?,
+        _ => core.accounts.set_credential(store, None)?,
+    }
+    if store == StoreSite::Gog {
+        *core.stores.gog.access.lock().unwrap() = None;
+    }
+    core.stores.forget_owned(store);
+    core.accounts.set(store, AccountState::SignedOut);
+    Ok(())
 }
 
 /// One-time import of Electron's `secrets/itch.bin` and `secrets/gog.bin` (Chromium safeStorage:
@@ -314,8 +417,48 @@ pub fn sign_out(core: &Aperto, store: StoreSite) -> Result<()> {
 /// 1003, 16), IV = 16 spaces) into the credential store. Undecryptable: skipped (signed out).
 /// Never deletes the Electron files. Owner: stores-a.
 pub fn import_electron_secrets(core: &Aperto) -> Result<()> {
-    let _ = core;
-    todo!("stores-a")
+    let secrets = core.data_dir.join("secrets");
+    if !secrets.is_dir() || secrets.join(IMPORTED).exists() {
+        return Ok(());
+    }
+    // Development and tests never read the user's Keychain (see `Accounts::new`).
+    let real = crate::store::home().join("Library/Application Support/Aperto");
+    let password = (!cfg!(test) && core.data_dir == real)
+        .then(|| security_framework::passwords::get_generic_password("Aperto Safe Storage", "Aperto"))
+        .and_then(|password| password.inspect_err(|error| log::warn!("No Electron Keychain key: {error}")).ok());
+    import_secrets(core, password.as_deref())
+}
+
+/// Marks the import done, so a later sign-out is never undone by importing the old file again.
+const IMPORTED: &str = ".imported-by-native-app";
+
+fn import_secrets(core: &Aperto, password: Option<&[u8]>) -> Result<()> {
+    let secrets = core.data_dir.join("secrets");
+    for (store, file) in [(StoreSite::Itch, "itch.bin"), (StoreSite::Gog, "gog.bin")] {
+        let Ok(blob) = std::fs::read(secrets.join(file)) else { continue };
+        if core.accounts.credential(store)?.is_some() {
+            continue;
+        }
+        match password.and_then(|password| decrypt_safe_storage(&blob, password)) {
+            Some(secret) => core.accounts.set_credential(store, Some(&secret))?,
+            None => log::warn!("The Electron app's {file} could not be decrypted; sign in again."),
+        }
+    }
+    std::fs::write(secrets.join(IMPORTED), "")?;
+    Ok(())
+}
+
+/// Chromium's macOS safeStorage format.
+fn decrypt_safe_storage(blob: &[u8], password: &[u8]) -> Option<String> {
+    use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
+    let data = blob.strip_prefix(b"v10")?;
+    let mut key = [0u8; 16];
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, b"saltysalt", 1003, &mut key);
+    let mut buffer = data.to_vec();
+    let plain = cbc::Decryptor::<aes::Aes128>::new(&key.into(), &[b' '; 16].into())
+        .decrypt_padded::<Pkcs7>(&mut buffer)
+        .ok()?;
+    String::from_utf8(plain.to_vec()).ok()
 }
 
 #[cfg(test)]
@@ -356,5 +499,189 @@ mod tests {
         accounts.set_credential(StoreSite::Itch, None).unwrap();
         accounts.set_credential(StoreSite::Itch, None).unwrap();
         assert_eq!(accounts.credential(StoreSite::Itch).unwrap(), None);
+    }
+
+    // Account state divergences (stores.md §1.3): each test names the ones it rules out.
+
+    use crate::stores::downloads::StoreDownload;
+    use crate::stores::epic;
+    use crate::task::Cancel;
+    use std::sync::Arc;
+
+    fn open() -> (tempfile::TempDir, Arc<Aperto>) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Aperto::open(dir.path()).unwrap();
+        (dir, core)
+    }
+
+    fn signed_in(name: &str) -> AccountState {
+        AccountState::SignedIn { name: name.into() }
+    }
+
+    /// #2, #5, #17: an outage or a store's server error never signs an account out.
+    #[test]
+    fn an_outage_keeps_the_last_known_state() {
+        let outage = || Err(crate::error::anyhow!("Steam could not be reached. Try again."));
+        let expired = AccountState::Expired { name: "Ada".into() };
+        assert_eq!(settled(StoreSite::Steam, &signed_in("Ada"), outage()), signed_in("Ada"));
+        assert_eq!(settled(StoreSite::Steam, &expired, outage()), expired);
+        assert_eq!(settled(StoreSite::Steam, &AccountState::Checking, outage()), signed_in("your Steam account"));
+        assert_eq!(settled(StoreSite::Steam, &signed_in("Ada"), Ok(expired.clone())), expired);
+    }
+
+    /// #9, #11, #14: no credential means signed out, whatever library.json's old names say.
+    #[test]
+    fn a_store_without_a_credential_is_signed_out() {
+        let (_dir, core) = open();
+        core.store
+            .update(|library| {
+                library.itch_user = Some(crate::model::LegacyUser { id: "1".into(), name: "Ada".into() });
+                Ok(())
+            })
+            .unwrap();
+        verify_all(&core).unwrap();
+        assert!(core.accounts.all().iter().all(|(_, state)| *state == AccountState::SignedOut));
+    }
+
+    /// #18 and startup races: a check of the old credential never overrides a sign-in or
+    /// sign-out that finished while it ran.
+    #[test]
+    fn a_late_check_never_overrides_a_newer_sign_in_or_out() {
+        let (_dir, core) = open();
+        core.accounts.set(StoreSite::Gog, AccountState::SignedOut);
+        apply(&core, StoreSite::Gog, &AccountState::Checking, signed_in("Ada"));
+        assert_eq!(core.accounts.state(StoreSite::Gog), AccountState::SignedOut);
+
+        core.stores.owned.lock().unwrap().insert(StoreSite::Gog, Vec::new());
+        apply(&core, StoreSite::Gog, &AccountState::SignedOut, AccountState::Expired { name: "Ada".into() });
+        assert_eq!(core.accounts.state(StoreSite::Gog), AccountState::Expired { name: "Ada".into() });
+        assert!(core.stores.owned.lock().unwrap().is_empty());
+    }
+
+    /// #6, #7, #15, #16: signing out leaves nothing of the account: no credential, no access
+    /// token, no owned list, no download still using it.
+    #[test]
+    fn signing_out_leaves_nothing_of_the_account() {
+        let (_dir, core) = open();
+        core.accounts.set_credential(StoreSite::Gog, Some("refresh")).unwrap();
+        core.accounts.set(StoreSite::Gog, signed_in("Ada"));
+        *core.stores.gog.access.lock().unwrap() = Some(("access".into(), i64::MAX));
+        core.stores.owned.lock().unwrap().insert(StoreSite::Gog, Vec::new());
+        let cancel = Cancel::new();
+        let download = StoreDownload {
+            site: StoreSite::Gog,
+            game_id: "1".into(),
+            title: "Game".into(),
+            detail: String::new(),
+            progress: None,
+        };
+        core.downloads.list.lock().unwrap().push((download, cancel.clone()));
+
+        sign_out(&core, StoreSite::Gog).unwrap();
+        assert_eq!(core.accounts.credential(StoreSite::Gog).unwrap(), None);
+        assert_eq!(core.accounts.state(StoreSite::Gog), AccountState::SignedOut);
+        assert_eq!(*core.stores.gog.access.lock().unwrap(), None);
+        assert!(core.stores.owned.lock().unwrap().is_empty());
+        assert!(cancel.is_cancelled());
+    }
+
+    /// #11: Epic signs out even when Legendary is not installed.
+    #[test]
+    fn epic_signs_out_without_legendary() {
+        let (_dir, core) = open();
+        epic::tests::signed_in_user(&core);
+        verify(&core, StoreSite::Epic).unwrap();
+        assert_eq!(core.accounts.state(StoreSite::Epic), signed_in("Ada"));
+        sign_out(&core, StoreSite::Epic).unwrap();
+        assert!(!epic::user_file(&core).exists());
+        assert_eq!(core.accounts.state(StoreSite::Epic), AccountState::SignedOut);
+    }
+
+    /// #10: Epic is asked online; a refused sign-in shows Expired, an outage keeps it signed in.
+    #[test]
+    fn epic_state_comes_from_epic_not_from_the_offline_name() {
+        let (_dir, core) = open();
+        epic::tests::signed_in_user(&core);
+        epic::tests::fake_legendary(&core, r#"echo '{"account":"Ada Online"}'"#);
+        verify(&core, StoreSite::Epic).unwrap();
+        assert_eq!(core.accounts.state(StoreSite::Epic), signed_in("Ada Online"));
+
+        // Legendary deletes its user file when Epic refuses the refresh token.
+        epic::tests::fake_legendary(&core, r#"rm "$LEGENDARY_CONFIG_PATH/user.json"; exit 1"#);
+        core.accounts.set(StoreSite::Epic, AccountState::Checking);
+        verify(&core, StoreSite::Epic).unwrap();
+        assert_eq!(core.accounts.state(StoreSite::Epic), AccountState::Expired { name: "Ada".into() });
+
+        epic::tests::signed_in_user(&core);
+        epic::tests::fake_legendary(&core, "echo 'HTTP request for login failed' >&2; exit 1");
+        core.accounts.set(StoreSite::Epic, AccountState::Checking);
+        verify(&core, StoreSite::Epic).unwrap();
+        assert_eq!(core.accounts.state(StoreSite::Epic), signed_in("Ada"));
+    }
+
+    /// Switching accounts: Legendary keeps a stored sign-in that still works rather than trade
+    /// the new code, so the old one must go first. A code Legendary refuses signs nobody in.
+    #[test]
+    fn signing_in_to_epic_as_someone_else_never_keeps_the_old_session() {
+        let (_dir, core) = open();
+        epic::tests::signed_in_user(&core);
+        epic::tests::fake_legendary(
+            &core,
+            r#"user="$LEGENDARY_CONFIG_PATH/user.json"
+case "$1" in
+  auth) [ -f "$user" ] && exit 0
+        [ "$3" = "good" ] && echo '{"displayName":"Bea"}' > "$user"; exit 0 ;;
+  status) grep -q Bea "$user" && echo '{"account":"Bea"}' || echo '{"account":"Ada"}' ;;
+esac"#,
+        );
+        let result = |code: &str| SignInResult {
+            url: format!("https://localhost/launcher/authorized?code={code}"),
+            cookies: CookieJar::default(),
+        };
+        finish_sign_in(&core, StoreSite::Epic, result("good")).unwrap();
+        assert_eq!(core.accounts.state(StoreSite::Epic), signed_in("Bea"));
+
+        let error = finish_sign_in(&core, StoreSite::Epic, result("refused")).unwrap_err();
+        assert_eq!(error.to_string(), "Legendary could not sign in to Epic with that code. Try again.");
+        assert_eq!(core.accounts.state(StoreSite::Epic), AccountState::SignedOut);
+    }
+
+    /// #1, #8, #12: an expired or signed-out account lists nothing, with the copy that says why.
+    #[test]
+    fn owned_games_follow_the_account_state() {
+        let (_dir, core) = open();
+        core.accounts.set(StoreSite::Steam, AccountState::SignedOut);
+        let error = crate::stores::owned_games(&core, StoreSite::Steam).unwrap_err();
+        assert_eq!(error.to_string(), "Sign in to Steam in Settings first.");
+        core.accounts.set(StoreSite::Itch, AccountState::Expired { name: "Ada".into() });
+        let error = crate::stores::owned_games(&core, StoreSite::Itch).unwrap_err();
+        assert_eq!(error.to_string(), "itch.io signed Aperto out. Sign in again in Settings.");
+    }
+
+    /// #9: Electron's secrets come over once; a later sign-out is never undone by importing again.
+    #[test]
+    fn electron_secrets_are_imported_once() {
+        use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+        let (dir, core) = open();
+        let mut key = [0u8; 16];
+        pbkdf2::pbkdf2_hmac::<sha1::Sha1>(b"password", b"saltysalt", 1003, &mut key);
+        let mut buffer = [0u8; 16];
+        buffer[..12].copy_from_slice(b"itch-api-key");
+        let sealed = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &[b' '; 16].into())
+            .encrypt_padded::<Pkcs7>(&mut buffer, 12)
+            .unwrap()
+            .to_vec();
+        std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
+        std::fs::write(dir.path().join("secrets/itch.bin"), [b"v10".as_slice(), &sealed].concat()).unwrap();
+        std::fs::write(dir.path().join("secrets/gog.bin"), b"v10 not a sealed token").unwrap();
+
+        import_secrets(&core, Some(b"password")).unwrap();
+        assert_eq!(core.accounts.credential(StoreSite::Itch).unwrap().as_deref(), Some("itch-api-key"));
+        assert_eq!(core.accounts.credential(StoreSite::Gog).unwrap(), None);
+
+        sign_out(&core, StoreSite::Itch).unwrap();
+        import_electron_secrets(&core).unwrap();
+        assert_eq!(core.accounts.credential(StoreSite::Itch).unwrap(), None);
+        assert!(dir.path().join("secrets/itch.bin").exists());
     }
 }

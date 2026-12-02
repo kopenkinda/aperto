@@ -12,7 +12,8 @@ pub mod remote_zip;
 pub mod steam;
 
 use crate::Aperto;
-use crate::error::Result;
+use crate::accounts::AccountState;
+use crate::error::{Result, bail};
 use crate::model::StoreSite;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -68,7 +69,17 @@ impl StoreState {
 }
 
 /// The games the signed-in account owns, sorted as the store spec says; cached per store.
+/// Refused without a signed-in account, so no surface lists games for an account it does not show.
 pub fn owned_games(core: &Aperto, store: StoreSite) -> Result<Vec<OwnedGame>> {
+    let state = core.accounts.state(store);
+    match state {
+        AccountState::SignedOut if store == StoreSite::Dlsite => {
+            bail!("Turn on adult sexual content and sign in to DLsite in Settings first.")
+        }
+        AccountState::SignedOut => bail!("Sign in to {} in Settings first.", store.label()),
+        AccountState::Expired { .. } => bail!("{} signed Aperto out. Sign in again in Settings.", store.label()),
+        AccountState::Checking | AccountState::SignedIn { .. } => {}
+    }
     let games = match store {
         StoreSite::Steam => steam::owned_games(core)?,
         StoreSite::Epic => epic::owned_games(core)?,
@@ -76,6 +87,9 @@ pub fn owned_games(core: &Aperto, store: StoreSite) -> Result<Vec<OwnedGame>> {
         StoreSite::Itch => itch::owned_games(core)?,
         StoreSite::Dlsite => dlsite::owned_games(core)?,
     };
-    core.stores.owned.lock().unwrap().insert(store, games.clone());
+    // A list read while the account changed belongs to the old account: never cache it.
+    if core.accounts.state(store) == state {
+        core.stores.owned.lock().unwrap().insert(store, games.clone());
+    }
     Ok(games)
 }
