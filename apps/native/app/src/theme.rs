@@ -3,8 +3,21 @@
 //! gpui-kit theme JSON takes `#rrggbb[aa]` (not oklch), so the CSS tokens are converted here.
 //! Unknown keys are silently ignored: check names against gpui-component's `theme/schema.rs`.
 //! Font: the static Geist TTFs (Electron bundles Geist Variable; GPUI takes TTF/OTF only).
+//!
+//! Radius: `radius` 10 is `rounded-lg` (buttons, inputs, selects, popovers; the kit caps menu
+//! items at 8, `rounded-md`), `radius.lg` 14 is `rounded-xl` (dialogs).
+//!
+//! Overlay: Electron dims behind dialogs with `bg-black/10 backdrop-blur-xs`. GPUI 0.3.15 and
+//! gpui-kit have no backdrop filter (the scene has no blur primitive, a window's `Blurred`
+//! appearance blurs the desktop behind the window, and native views sit behind GPUI's one Metal
+//! layer, so an NSVisualEffectView cannot go between the page and the dialog). 10% black alone
+//! leaves the page sharp and as bright as before; measured on the remove-dialog pair, the blur
+//! brings the page's brightest text from 250 to about 148 while flat areas lose only 10%. 40%
+//! black matches the text (250 to 150), which is what makes the page read as a backdrop, at the
+//! cost of a darker banner.
 
 use aperto_core::model::TagColor;
+use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -14,8 +27,8 @@ const APERTO_THEME: &str = r##"{
   "themes": [{
     "name": "Aperto Dark",
     "mode": "dark",
-    "radius": 8,
-    "radius.lg": 10,
+    "radius": 10,
+    "radius.lg": 14,
     "colors": {
       "background": "#0a0a0a",
       "foreground": "#fafafa",
@@ -24,11 +37,11 @@ const APERTO_THEME: &str = r##"{
       "primary.background": "#e5e5e5",
       "primary.foreground": "#171717",
       "primary.hover.background": "#e5e5e5cc",
-      "primary.active.background": "#d4d4d4",
+      "primary.active.background": "#e5e5e5cc",
       "secondary.background": "#262626",
       "secondary.foreground": "#fafafa",
-      "secondary.hover.background": "#2e2e2e",
-      "secondary.active.background": "#363636",
+      "secondary.hover.background": "#2f2f2f",
+      "secondary.active.background": "#2f2f2f",
       "muted.background": "#262626",
       "muted.foreground": "#a1a1a1",
       "accent.background": "#262626",
@@ -36,7 +49,7 @@ const APERTO_THEME: &str = r##"{
       "danger.background": "#ff646733",
       "danger.foreground": "#ff6467",
       "danger.hover.background": "#ff64674d",
-      "danger.active.background": "#ff646766",
+      "danger.active.background": "#ff64674d",
       "border": "#ffffff1a",
       "input.border": "#ffffff26",
       "ring": "#737373",
@@ -57,14 +70,14 @@ const APERTO_THEME: &str = r##"{
       "list.active.border": "#00000000",
       "title_bar.background": "#0a0a0a",
       "title_bar.border": "#00000000",
-      "switch.background": "#ffffff33",
+      "switch.background": "#ffffff1f",
       "progress.bar.background": "#2b7fff",
       "chart.1": "#d4d4d4",
       "chart.2": "#737373",
       "chart.3": "#525252",
       "chart.4": "#404040",
       "chart.5": "#262626",
-      "overlay": "#0000001a"
+      "overlay": "#00000066"
     }
   }]
 }"##;
@@ -93,7 +106,65 @@ pub fn init(cx: &mut App) {
             theme.font_family = "Geist".into();
         }
     });
+    Root::register_plugin(cx, |_, _| Leading);
 }
+
+/// Gives every window, its dialogs and popovers `text-sm`'s line height as a ratio, which children
+/// inherit as Tailwind v4's unitless line heights do. GPUI's own default is 1.618, so 14px text
+/// was 23px tall instead of 20. Text set with [`Type`] gets its exact Tailwind line height.
+struct Leading;
+
+impl Render for Leading {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+impl RootPlugin for Leading {
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        surface.style().text.line_height = Some(relative(20. / 14.));
+    }
+
+    fn has_open_layers(&self, _: &App) -> bool {
+        false
+    }
+}
+
+/// Tailwind's type scale, size and line height together (GPUI's `text_*` set only the size). The
+/// line height is a ratio, as in Tailwind v4, so a child that changes only the size keeps it.
+pub trait Type: Styled + Sized {
+    /// `text-xs`: 12/16.
+    fn type_xs(self) -> Self {
+        self.text_size(px(12.)).line_height(relative(16. / 12.))
+    }
+
+    /// `text-sm`: 14/20.
+    fn type_sm(self) -> Self {
+        self.text_size(px(14.)).line_height(relative(20. / 14.))
+    }
+
+    /// `text-base`: 16/24.
+    fn type_base(self) -> Self {
+        self.text_size(px(16.)).line_height(relative(1.5))
+    }
+
+    /// `text-lg`: 18/28.
+    fn type_lg(self) -> Self {
+        self.text_size(px(18.)).line_height(relative(28. / 18.))
+    }
+
+    /// `text-3xl`: 30/36.
+    fn type_3xl(self) -> Self {
+        self.text_size(px(30.)).line_height(relative(1.2))
+    }
+
+    /// `text-4xl`: 36/40.
+    fn type_4xl(self) -> Self {
+        self.text_size(px(36.)).line_height(relative(40. / 36.))
+    }
+}
+
+impl<T: Styled> Type for T {}
 
 /// Tailwind's `font-mono` on a Mac.
 pub const MONO: &str = "Menlo";

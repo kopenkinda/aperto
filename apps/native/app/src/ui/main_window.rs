@@ -3,12 +3,13 @@
 
 use super::{common, game_page::GamePage, sidebar::Sidebar};
 use crate::state::AppState;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::model::Slot;
 use aperto_core::scan::ScanReport;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;

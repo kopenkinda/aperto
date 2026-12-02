@@ -10,11 +10,11 @@
 use super::common;
 use crate::state::AppState;
 use crate::theme;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::model::{self, Library};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::{prelude::*, *};

@@ -5,11 +5,12 @@
 use super::{DeleteMode, GamePage, Plugins};
 use crate::theme::tokens;
 use crate::ui::common;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::meta::artwork::ArtworkSource;
 use aperto_core::model::{self, Kind, Slot};
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};

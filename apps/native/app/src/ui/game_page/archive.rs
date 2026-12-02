@@ -3,6 +3,7 @@
 
 use super::GamePage;
 use crate::ui::common;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use crate::ui::sidebar;
 use aperto_core::Cancel;
@@ -11,7 +12,7 @@ use aperto_core::scan::archives::{ArchivedEntry, PasswordNeeded};
 use aperto_core::task::Progress;
 use futures::StreamExt as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};

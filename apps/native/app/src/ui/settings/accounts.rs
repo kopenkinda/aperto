@@ -4,12 +4,13 @@
 use super::widgets::{self, TaskState, field, hint};
 use crate::platform::webview;
 use crate::state::AppState;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::accounts::{self, AccountState};
 use aperto_core::model::StoreSite;
 use aperto_core::stores;
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};

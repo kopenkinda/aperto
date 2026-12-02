@@ -3,9 +3,10 @@
 
 use crate::state::AppState;
 use crate::theme::palette;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::model::StoreSite;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::{Progress, ProgressCircle};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};

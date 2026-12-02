@@ -1,12 +1,13 @@
 //! Small pieces both UIs use: drag strips, the settings card and field rows, alerts, logos,
 //! tag dots, game images. Owner: ui-main (ui-settings asks for additions rather than editing).
 
-use crate::theme::{self, tokens};
+use crate::theme::{self, Type as _, tokens};
 use aperto_core::model::{Game, Place, PlaceApp, Slot, TagColor};
-use gpui_kit::assets::IconNamed;
 use gpui_kit::base::InteractiveElementExt as _;
+use gpui_kit::component::button::{Button as KitButton, ButtonVariant, ButtonVariants};
+use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::select::{SelectDelegate, SelectItem, SelectState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IndexPath};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, IndexPath, Selectable, Sizable, Size};
 use gpui_kit::{prelude::*, *};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -36,7 +37,7 @@ pub fn section(title: impl Into<SharedString>, rows: Vec<AnyElement>, cx: &App) 
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(title.into()))
+        .child(div().type_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(title.into()))
         .child(card(rows, cx))
 }
 
@@ -69,6 +70,7 @@ pub fn field(
         .px_4()
         .py_3()
         .flex()
+        .items_start()
         .gap_4()
         .child(
             div()
@@ -82,7 +84,7 @@ pub fn field(
                 .child(label.into()),
         )
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(control).when_some(hint, |column, hint| {
-            column.child(div().text_xs().text_color(theme.muted_foreground).child(hint))
+            column.child(div().type_xs().text_color(theme.muted_foreground).child(hint))
         }))
         .into_any_element()
 }
@@ -170,6 +172,287 @@ pub fn tabular() -> FontFeatures {
     TNUM.clone()
 }
 
+/// Electron's `Button` (components/ui/button.tsx) on gpui-kit's: the same builder (variants from
+/// [`ButtonVariants`], `.outline()`, `.icon()`, `.label()`, `.child()`, `.on_click()`, `.tooltip()`,
+/// `.disabled()`, `.loading()`, any style), drawn at Electron's sizes. `.xsmall()`, `.small()`,
+/// the default and `.large()` are `xs`, `sm`, `default` and `lg`:
+///
+/// | size    | height | x padding | gap | text   | icon | radius |
+/// |---------|--------|-----------|-----|--------|------|--------|
+/// | xsmall  | 24     | 8         | 4   | 12     | 12   | 8      |
+/// | small   | 28     | 10        | 4   | 12.8   | 14   | 8      |
+/// | default | 32     | 10        | 6   | 14     | 16   | 10     |
+/// | large   | 36     | 10        | 6   | 14     | 16   | 10     |
+///
+/// With only an icon it is square (`icon-xs` 24, `icon-sm` 28, `icon` 32, `icon-lg` 36). Disabled
+/// is the normal look at 50% opacity; an open outline or ghost trigger is `muted`, as in Electron.
+/// A text size set on the button (`.text_base()`) replaces the size's.
+#[derive(IntoElement)]
+pub struct Button {
+    base: KitButton,
+    variant: ButtonVariant,
+    outline: bool,
+    size: Size,
+    icon: Option<Icon>,
+    accessibility_label: Option<SharedString>,
+    joined: Option<Side>,
+    children: Vec<AnyElement>,
+    disabled: bool,
+    loading: bool,
+    selected: bool,
+    open: bool,
+    style: StyleRefinement,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            base: KitButton::new(id),
+            variant: ButtonVariant::default(),
+            outline: false,
+            size: Size::Medium,
+            icon: None,
+            accessibility_label: None,
+            joined: None,
+            children: Vec::new(),
+            disabled: false,
+            loading: false,
+            selected: false,
+            open: false,
+            style: StyleRefinement::default(),
+        }
+    }
+
+    pub fn outline(mut self) -> Self {
+        self.outline = true;
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// The label, placed among `.child()` content in call order.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        self.children.push(div().min_w_0().truncate().child(label.clone()).into_any_element());
+        self.accessibility_label.get_or_insert(label);
+        self
+    }
+
+    /// One half of a split button (a `div().flex()` holding both): the `Left` half loses its right
+    /// corners; the `Right` half (the arrow, sized by the caller: `w_6` beside an outline button,
+    /// `w_8` beside Play) loses its left corners and shares the left half's border, or for a
+    /// filled button draws a `primary-foreground/15` line, as in Electron.
+    pub fn joined(mut self, side: Side) -> Self {
+        self.joined = Some(side);
+        self
+    }
+
+    /// The name a screen reader announces when the visible content is not it (icon buttons).
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.base = self.base.on_click(handler);
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.base = self.base.tooltip(tooltip);
+        self
+    }
+
+    pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.base = self.base.track_focus(focus_handle);
+        self
+    }
+
+    /// The variant's resting colors: what a disabled button shows, faded.
+    fn resting(&self, cx: &App) -> (Hsla, Hsla, Hsla) {
+        let theme = cx.theme();
+        let clear = theme.transparent;
+        if self.outline || self.variant == ButtonVariant::Default {
+            return (theme.input_background(), theme.input, theme.foreground);
+        }
+        match self.variant {
+            ButtonVariant::Primary => (theme.primary, clear, theme.primary_foreground),
+            ButtonVariant::Secondary => (theme.secondary, clear, theme.secondary_foreground),
+            ButtonVariant::Danger => (theme.danger, clear, theme.danger_foreground),
+            ButtonVariant::Link => (clear, clear, theme.link),
+            _ => (clear, clear, theme.secondary_foreground),
+        }
+    }
+}
+
+impl ButtonVariants for Button {
+    fn with_variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+}
+
+impl Sizable for Button {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = size.into();
+        self
+    }
+}
+
+impl Disableable for Button {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl Selectable for Button {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
+
+    fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ParentElement for Button {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        // height, x padding, gap, text, icon, radius
+        let (height, pad, gap, text, icon_size, radius) = match self.size {
+            Size::XSmall => (24., 8., 4., 12., 12., 8.),
+            Size::Small => (28., 10., 4., 12.8, 14., 8.),
+            Size::Large => (36., 10., 6., 14., 16., 10.),
+            Size::Medium | Size::Size(_) => (32., 10., 6., 14., 16., 10.),
+        };
+        let icon_only = self.children.is_empty();
+        let filled = !self.outline && matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Danger);
+        let divider = cx.theme().primary_foreground.opacity(0.15);
+        let (bg, border, fg) = self.resting(cx);
+        let muted = cx.theme().muted;
+        let opened = (self.open || self.selected)
+            && (self.outline || matches!(self.variant, ButtonVariant::Ghost | ButtonVariant::Default));
+        let text = self.style.text.font_size.unwrap_or_else(|| px(text).into());
+        // Kit sizes only for the loading spinner, which the kit draws in the icon's place.
+        let spinner = match self.size {
+            Size::XSmall => Size::XSmall,
+            Size::Small => Size::Small,
+            _ => Size::Medium,
+        };
+        let content = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w_0()
+            .gap(px(gap))
+            .text_size(text)
+            .when_some(self.icon.filter(|_| !self.loading), |this, icon| {
+                this.child(icon.with_size(Size::Size(px(icon_size))))
+            })
+            .children(self.children);
+        let mut button = self
+            .base
+            .with_variant(self.variant)
+            .when(self.outline, KitButton::outline)
+            .with_size(spinner)
+            .loading(self.loading)
+            .disabled(self.disabled)
+            .selected(self.selected)
+            .open(self.open)
+            .when_some(self.accessibility_label, KitButton::accessibility_label)
+            .rounded(px(radius))
+            .h(px(height))
+            .map(|this| if icon_only { this.w(px(height)).px_0() } else { this.px(px(pad)) })
+            .when(opened, |this| this.bg(muted))
+            .when(self.disabled, |this| this.bg(bg).border_color(border).text_color(fg).opacity(0.5))
+            .map(|this| match self.joined {
+                Some(Side::Left) => this.rounded_r_none(),
+                Some(Side::Right) if filled => this.rounded_l_none().px_0().border_l_1().border_color(divider),
+                Some(Side::Right) => this.rounded_l_none().px_0().border_l_0(),
+                _ => this,
+            })
+            .child(content);
+        button.style().refine(&self.style);
+        button
+    }
+}
+
+/// One row of a popover menu (Electron's hand-made popover lists): 8px gap, `rounded-md`, px 8,
+/// py 6, `accent` on hover. Children are the 16px icon or logo and the label.
+pub fn menu_row(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let accent = cx.theme().accent;
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(8.))
+        .px_2()
+        .py(px(6.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(accent))
+}
+
+/// A muted `text-xs` note inside a popover menu, aligned with its rows ("Open in Terminal with").
+pub fn menu_note(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().px_2().py(px(6.)).type_xs().text_color(cx.theme().muted_foreground).child(text.into())
+}
+
+/// shadcn's `DialogContent`: centered, 384 wide, `popover` background, 16px title in medium
+/// weight. Chain `.child()` for the body and `.footer(dialog_footer())`.
+pub fn dialog(dialog: Dialog, title: impl Into<SharedString>, cx: &App) -> Dialog {
+    dialog
+        .centered()
+        .w(px(384.))
+        .bg(cx.theme().popover)
+        .title(div().font_weight(FontWeight::MEDIUM).line_height(relative(1.)).child(title.into()))
+}
+
+/// shadcn's `DialogFooter`: the full-width bottom strip, bordered on top, `muted` at 50%,
+/// buttons at the right with 8px between them.
+pub fn dialog_footer(cx: &App) -> DialogFooter {
+    let theme = cx.theme();
+    DialogFooter::new().mx_neg_4().mb_neg_4().p_4().border_t_1().border_color(theme.border).bg(theme.muted.opacity(0.5))
+}
+
+/// Which half of a split button a [`Button`] is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
 /// A Hugeicon at `size` px.
 pub fn icon(name: Hugeicon, size: f32) -> Icon {
     Icon::new(name).size(px(size))
@@ -182,9 +465,11 @@ macro_rules! hugeicons {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Hugeicon { $($name,)* }
 
-        impl IconNamed for Hugeicon {
-            fn path(self) -> SharedString {
-                match self { $(Self::$name => concat!("icons/hugeicons/", $file, ".svg"),)* }.into()
+        /// 16px (`size-4`, Electron's size for icons in buttons, menus and inputs) until sized.
+        impl From<Hugeicon> for Icon {
+            fn from(icon: Hugeicon) -> Self {
+                let path = match icon { $(Hugeicon::$name => concat!("icons/hugeicons/", $file, ".svg"),)* };
+                Icon::default().path(path).size(px(16.))
             }
         }
 

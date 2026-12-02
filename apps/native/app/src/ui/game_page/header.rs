@@ -4,11 +4,12 @@
 use super::{DeleteMode, GamePage, playable};
 use crate::theme::palette;
 use crate::ui::common;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::launch::Via;
 use aperto_core::model::{self, Game, Kind, Launch, Place, Slot};
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;

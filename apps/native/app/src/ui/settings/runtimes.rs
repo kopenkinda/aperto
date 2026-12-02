@@ -4,11 +4,12 @@
 use super::Settings;
 use super::common::{self, Choice, Groups};
 use super::widgets::{self, count};
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::launch::components::{Component, ComponentKind};
 use aperto_core::launch::nwjs;
 use aperto_core::model::{self, Kind};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
