@@ -93,6 +93,17 @@ This builds, signs, installs into `/Applications/Aperto.app`, and launches it. T
 
 Signing is automatic. The first build creates your own self-signed development certificate in a private keychain under `~/Library/Application Support/Aperto/Signing`. Later builds reuse it. Keep that directory private and intact. No paid Apple Developer account or notarization is needed for this local build. The scripts do not change system certificate trust or your default keychain.
 
+## Native app
+
+`apps/native` is a rewrite of the app in Rust with [GPUI](https://www.gpui.rs), meant to look and behave the same. It needs Rust, Xcode, and Python 3, but not Node.js. To work on it against a throwaway library rather than your own:
+
+```sh
+APERTO_DATA_DIR=$PWD/.scratch/data cargo run -p aperto
+cargo test --workspace
+```
+
+`./scripts/build-native.sh` builds `apps/native/dist/Aperto.app` and signs it with the same certificate as above. It installs nothing. The native app uses the same library, and macOS takes it for the same app, so quit the installed Aperto before you open it. Notifications and `aperto://` links only work from the built app, not from `cargo run`.
+
 ## Data
 
 The library lives in `~/Library/Application Support/Aperto`, with each NW.js game's browser data and backups beside it. When a game's folder is deleted, from Aperto or not, Aperto forgets the game and deletes what it kept for it, on the next scan and each time it starts, so the game downloaded again is added as new. The Keychain encrypts the GOG token and itch.io key. Steam's sign-in stays in Aperto's own browser session. Aperto writes into game folders only for plugin changes, the cheat menu, the getPixel fix, and artwork in a `.aperto` folder: the images the library shows, and copies of artwork you chose.
