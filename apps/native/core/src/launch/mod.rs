@@ -186,7 +186,7 @@ static CONFLICTING_FLAG: LazyLock<regex::Regex> =
 fn launch_nwjs(core: &Aperto, game: &Game) -> Result<()> {
     let root = Path::new(&game.root);
     crate::scan::detect::inspect_root(Path::new(&game.folder), root)?;
-    crate::scan::detect::name_manifest(root, &game.name)?;
+    crate::scan::detect::name_manifest(Path::new(&game.folder), root)?;
     let manifest: serde_json::Value = std::fs::read_to_string(root.join("package.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())

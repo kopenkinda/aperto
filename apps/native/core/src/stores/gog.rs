@@ -51,7 +51,7 @@ pub fn finish_sign_in(core: &Aperto, redirect_url: &str) -> Result<()> {
         .and_then(|url| url.query_pairs().find(|(key, _)| key == "code").map(|(_, code)| code.into_owned()));
     let Some(code) = code else { return Ok(()) };
     let tokens = token(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", GOG_REDIRECT)])?;
-    let name = profile(core, core.accounts.generation(StoreSite::Gog), &tokens.access)?;
+    let name = profile(core, None, &tokens.access)?;
     {
         let _refreshing = core.stores.gog.refresh.lock().unwrap();
         core.accounts.set_credential(StoreSite::Gog, Some(&tokens.refresh))?;
@@ -66,7 +66,7 @@ pub fn verify(core: &Aperto) -> Result<AccountState> {
         return Ok(AccountState::SignedOut);
     }
     let generation = core.accounts.generation(StoreSite::Gog);
-    Ok(match access_token(core, generation).and_then(|access| profile(core, generation, &access)) {
+    Ok(match access_token(core, generation).and_then(|access| profile(core, Some(generation), &access)) {
         Ok(name) => AccountState::SignedIn { name },
         Err(error) if error.to_string() == SIGNED_OUT => {
             AccountState::Expired { name: known_name(core, StoreSite::Gog) }
@@ -138,16 +138,19 @@ fn token(grant: &[(&str, &str)]) -> Result<Tokens> {
     }
 }
 
-/// An API call with an access token. A refused token marks the account expired.
-fn call(core: &Aperto, generation: u64, access: &str, url: &str) -> Result<Value> {
+/// An API call with an access token. With the account's `generation`, a refused token marks the
+/// account expired; a token being checked at sign-in (`None`) leaves the account as it is.
+fn call(core: &Aperto, generation: Option<u64>, access: &str, url: &str) -> Result<Value> {
     let Ok(mut response) =
         net::agent(Duration::from_secs(30)).get(url).header("Authorization", format!("Bearer {access}")).call()
     else {
         bail!(UNREACHABLE);
     };
     if matches!(response.status().as_u16(), 401 | 403) {
-        *core.stores.gog.access.lock().unwrap() = None;
-        core.accounts.expire_since(StoreSite::Gog, generation);
+        if let Some(generation) = generation {
+            *core.stores.gog.access.lock().unwrap() = None;
+            core.accounts.expire_since(StoreSite::Gog, generation);
+        }
         bail!(SIGNED_OUT);
     }
     if !response.status().is_success() {
@@ -156,7 +159,7 @@ fn call(core: &Aperto, generation: u64, access: &str, url: &str) -> Result<Value
     response.body_mut().read_json().ok().context(UNREACHABLE)
 }
 
-fn profile(core: &Aperto, generation: u64, access: &str) -> Result<String> {
+fn profile(core: &Aperto, generation: Option<u64>, access: &str) -> Result<String> {
     let user = call(core, generation, access, "https://embed.gog.com/userData.json")?;
     match user["username"].as_str() {
         Some(name) if !name.is_empty() => Ok(name.to_string()),
@@ -172,7 +175,7 @@ pub fn owned_games(core: &Aperto, generation: u64) -> Result<Vec<OwnedGame>> {
     while page <= pages && page <= 100 {
         let access = access_token(core, generation)?;
         let url = format!("https://embed.gog.com/account/getFilteredProducts?mediaType=1&sortBy=title&page={page}");
-        let body = call(core, generation, &access, &url)?;
+        let body = call(core, Some(generation), &access, &url)?;
         pages = body["totalPages"].as_u64().unwrap_or(1);
         games.extend(products(&body));
         page += 1;
@@ -292,7 +295,7 @@ pub fn install(
     let generation = core.accounts.generation(StoreSite::Gog);
     let access = access_token(core, generation)?;
     let details =
-        call(core, generation, &access, &format!("https://embed.gog.com/account/gameDetails/{}.json", game.id))?;
+        call(core, Some(generation), &access, &format!("https://embed.gog.com/account/gameDetails/{}.json", game.id))?;
     let (platform, installers) = choose_installer(&details, &game.title, bottle.is_some())?;
     let sizes: Vec<&str> = installers.iter().map(|installer| installer.size.as_str()).collect();
     let total = Some(size_of(&sizes)).filter(|total| *total > 0);

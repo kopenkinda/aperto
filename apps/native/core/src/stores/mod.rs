@@ -81,20 +81,21 @@ pub fn owned_games(core: &Aperto, store: StoreSite) -> Result<Vec<OwnedGame>> {
         AccountState::Checking | AccountState::SignedIn { .. } => {}
     }
     let games = match store {
-        StoreSite::Steam => steam::owned_games(core, generation)?,
-        StoreSite::Epic => epic::owned_games(core, generation)?,
-        StoreSite::Gog => gog::owned_games(core, generation)?,
-        StoreSite::Itch => itch::owned_games(core, generation)?,
-        StoreSite::Dlsite => dlsite::owned_games(core, generation)?,
+        StoreSite::Steam => steam::owned_games(core, generation),
+        StoreSite::Epic => epic::owned_games(core, generation),
+        StoreSite::Gog => gog::owned_games(core, generation),
+        StoreSite::Itch => itch::owned_games(core, generation),
+        StoreSite::Dlsite => dlsite::owned_games(core, generation),
     };
-    // A list read while the account changed belongs to the old account: never return or cache it;
-    // read the current account's instead. Checked under the cache's lock, so a sign-in's or
-    // sign-out's `forget_owned` comes after this insert.
+    // A list or error read while the account changed belongs to the old account: never return or
+    // cache it; read the current account's instead. Checked under the cache's lock, so a sign-in's
+    // or sign-out's `forget_owned` comes after this insert.
     let mut owned = core.stores.owned.lock().unwrap();
     if core.accounts.generation(store) != generation {
         drop(owned);
         return owned_games(core, store);
     }
+    let games = games?;
     owned.insert(store, games.clone());
     Ok(games)
 }

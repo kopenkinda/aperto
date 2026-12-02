@@ -206,7 +206,7 @@ pub fn remove(core: &Aperto, id: &str, delete_data: bool, trash_folder: bool) ->
 
 /// Moves a file or folder to the Trash through NSFileManager, as Electron's shell.trashItem: the
 /// default asks Finder through AppleScript, which needs the "control Finder" permission.
-pub fn move_to_trash(path: &Path) -> std::result::Result<(), trash::Error> {
+fn move_to_trash(path: &Path) -> std::result::Result<(), trash::Error> {
     use trash::macos::{DeleteMethod, TrashContextExtMacos as _};
     let mut trash = trash::TrashContext::default();
     trash.set_delete_method(DeleteMethod::NsFileManager);

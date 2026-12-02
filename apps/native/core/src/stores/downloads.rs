@@ -5,7 +5,7 @@ use super::{OwnedGame, dlsite, epic, gog, itch, steam};
 use crate::Aperto;
 use crate::error::{Cancelled, Result, anyhow, bail};
 use crate::meta::artwork::{self, ArtworkSource};
-use crate::model::{Kind, Slot, StoreSite, allowed_tags};
+use crate::model::{Slot, StoreSite, allowed_tags};
 use crate::task::{Cancel, OnProgress, Progress};
 use std::ffi::OsStr;
 use std::fs;
@@ -171,41 +171,20 @@ fn fetch(
     }
     let report = crate::scan::scan_games_folder(core, true)?;
     let real = fs::canonicalize(&destination)?;
-    let mut found: Vec<String> = core.store.read(|library| {
+    let found: Vec<String> = core.store.read(|library| {
         library.listed().filter(|item| Path::new(&item.folder).starts_with(&real)).map(|item| item.id.clone()).collect()
     });
-    // A copy of a game the library already has (often one the user removed but kept on disk):
-    // that game comes back and the copy goes to the Trash, so no stray duplicate stays in the
-    // games folder. It only looks the same, so it stays recoverable.
+    // A copy of a game the library already has (often one the user removed but kept on disk). It
+    // only looks the same, so the folder stays for the user to decide.
     let copy =
         report.iter().flat_map(|report| &report.duplicates).find(|copy| Path::new(&copy.folder).starts_with(&real));
     if found.is_empty()
         && let Some(copy) = copy
     {
-        let original = core.store.read(|library| library.game(&copy.id).map(|item| (item.kind(), item.removed)));
-        let removed = original.is_some_and(|(_, removed)| removed);
-        // Only NW.js and Mac fingerprints hash game data; for the other kinds a newer release can
-        // look like a copy, so it is kept and reported rather than deleted (as unarchiving does).
-        if !matches!(original, Some((Kind::Nwjs | Kind::Mac, _))) {
-            let _ = Command::new("/usr/bin/open").arg("-R").arg(&destination).status();
-            let state =
-                if removed { "which you removed from your library" } else { "which is already in your library" };
-            bail!("{} downloaded to {}, but it looks like {}, {state}.", game.title, destination.display(), copy.of);
-        }
-        // Restored first: a failure keeps the copy, and download_owned reports it.
-        if removed {
-            crate::library::restore_game(core, &copy.id)?;
-        }
-        if let Err(error) = crate::library::move_to_trash(&destination) {
-            let _ = Command::new("/usr/bin/open").arg("-R").arg(&destination).status();
-            return Err(anyhow!(error).context(format!(
-                "{} downloaded to {}, which holds {}, already in your library, but the copy could not be moved to the Trash.",
-                game.title,
-                destination.display(),
-                copy.of
-            )));
-        }
-        found.push(copy.id.clone());
+        let removed = core.store.read(|library| library.game(&copy.id).is_some_and(|item| item.removed));
+        let _ = Command::new("/usr/bin/open").arg("-R").arg(&destination).status();
+        let state = if removed { "which you removed from your library" } else { "which is already in your library" };
+        bail!("{} downloaded to {}, but it looks like {}, {state}.", game.title, destination.display(), copy.of);
     }
     if found.is_empty() {
         let _ = Command::new("/usr/bin/open").arg("-R").arg(&destination).status();
