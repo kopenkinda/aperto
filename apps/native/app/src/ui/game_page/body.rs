@@ -1,11 +1,8 @@
 //! The page body: alerts, Settings, Plugins, Links and Activity (spec: ui-main.md §4.4).
 
-use super::header::menu_option;
 use super::{GamePage, Plugins, Toggle, playable};
-use crate::theme::{palette, tokens};
-use crate::ui::common;
-use crate::ui::common::Button;
-use crate::ui::common::Hugeicon;
+use crate::theme::{Type as _, tokens};
+use crate::ui::common::{self, Button, Hugeicon, Side};
 use aperto_core::model::{self, Game, Kind, Launch, Outcome, Site};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::Disableable as _;
@@ -16,8 +13,77 @@ use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use std::rc::Rc;
+use std::time::Duration;
 
-const WINDOWS_HELP: &str = "Windows games run through CrossOver in /Applications or a Sikarugir wrapper in ~/Applications/Sikarugir. Install Sikarugir Creator with `brew install --cask Sikarugir-App/sikarugir/sikarugir` and make a wrapper with it; sikarugir.com is not the project’s site.";
+/// Electron's `WindowsHelp`, with the brew command in `<code>`.
+fn windows_help() -> Vec<Part> {
+    vec![
+        Part::Text("Windows games run through CrossOver in /Applications or a Sikarugir wrapper in ~/Applications/Sikarugir. Install Sikarugir Creator with ".into()),
+        Part::Code("brew install --cask Sikarugir-App/sikarugir/sikarugir"),
+        Part::Text(" and make a wrapper with it; sikarugir.com is not the project’s site.".into()),
+    ]
+}
+
+/// A piece of a [`paragraph`].
+enum Part {
+    Text(String),
+    /// `<code>`: the mono font at the paragraph's size.
+    Code(&'static str),
+    /// An underlined inline button.
+    Link(String, Action),
+}
+
+type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A paragraph whose links and code sit inside the sentence and wrap with it, as Electron's
+/// inline `<button>` and `<code>` do.
+fn paragraph(id: impl Into<ElementId>, parts: Vec<Part>) -> InteractiveText {
+    let (mut text, mut underlined, mut mono, mut links, mut actions) =
+        (String::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for part in parts {
+        let start = text.len();
+        match part {
+            Part::Text(part) => text.push_str(&part),
+            Part::Code(code) => {
+                text.push_str(code);
+                mono.push((start..text.len(), SharedString::from(crate::theme::MONO)));
+            }
+            Part::Link(label, action) => {
+                text.push_str(&label);
+                let underline = UnderlineStyle { thickness: px(1.), ..Default::default() };
+                underlined
+                    .push((start..text.len(), HighlightStyle { underline: Some(underline), ..Default::default() }));
+                links.push(start..text.len());
+                actions.push(action);
+            }
+        }
+    }
+    let styled = StyledText::new(text).with_highlights(underlined).with_font_family_overrides(mono);
+    InteractiveText::new(id, styled).on_click(links, move |index, window, cx| actions[index](window, cx))
+}
+
+/// A section title (`h2 font-medium`, 16/24) with an optional muted `text-xs` note at the right,
+/// on the title's baseline.
+fn heading(title: &'static str, aside: Option<String>, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    div().flex().items_end().justify_between().type_base().font_weight(FontWeight::MEDIUM).child(title).when_some(
+        aside,
+        |this, aside| {
+            // `items-baseline`: GPUI has no text baselines, so the note sits on the bottom, raised
+            // by the difference between the two lines' descents.
+            this.child(div().pb(px(3.)).type_xs().font_weight(FontWeight::NORMAL).text_color(muted).child(aside))
+        },
+    )
+}
+
+/// Electron's `Note`: a setting that is only an explanation. (`common::note` puts the text
+/// straight in a flex row, where it does not wrap.)
+fn note(label: &'static str, text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let text = div().flex_1().min_w_0().type_sm().text_color(muted).child(text.into());
+    common::field(label, div().min_h(px(32.)).flex().items_center().child(text), None, cx)
+}
 
 impl GamePage {
     pub(super) fn render_body(&self, game: &Game, window: &mut Window, cx: &Context<Self>) -> AnyElement {
@@ -39,6 +105,22 @@ impl GamePage {
             .into_any_element()
     }
 
+    /// An inline link that runs `action` on the page.
+    fn link(
+        &self,
+        label: impl Into<String>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Part {
+        let page = cx.entity().downgrade();
+        Part::Link(
+            label.into(),
+            Rc::new(move |window, cx| {
+                page.update(cx, |this, cx| action(this, window, cx)).ok();
+            }),
+        )
+    }
+
     fn render_alerts(&self, game: &Game, cx: &Context<Self>) -> Option<Div> {
         let state = self.state.read(cx);
         let snapshot = &state.snapshot;
@@ -47,28 +129,22 @@ impl GamePage {
         let nwjs = game.kind() == Kind::Nwjs;
         let agents = model::shown_agents(&snapshot.agents, &snapshot.library);
         let launch = snapshot.library.launches.iter().find(|launch| launch.game_id == game.id);
+        let runtimes = |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| GamePage::open_runtimes(cx);
         let mut alerts: Vec<AnyElement> = Vec::new();
+        let mut alert = |id: &'static str, title: Option<&'static str>, icon, parts: Vec<Part>, destructive| {
+            let text = (!parts.is_empty()).then(|| paragraph(id, parts).into_any_element());
+            alerts.push(common::alert(destructive, icon, title, text, cx).into_any_element());
+        };
         if let Some(error) = &self.error {
-            alerts.push(
-                common::alert(true, None, None, Some(div().child(error.clone()).into_any_element()), cx)
-                    .into_any_element(),
-            );
+            alert("page-error", None, None, vec![Part::Text(error.clone())], true);
         }
         if missing {
-            let link =
-                common::text_link("locate", "Locate it", cx.listener(|this, _, window, cx| this.relink(window, cx)));
-            alerts.push(
-                common::alert(true, None, Some("The game folder is missing"), Some(link.into_any_element()), cx)
-                    .into_any_element(),
-            );
+            let locate = self.link("Locate it", |this, window, cx| this.relink(window, cx), cx);
+            alert("missing", Some("The game folder is missing"), None, vec![locate], true);
         }
         if nwjs && game.runtime.is_none() {
-            let link =
-                common::text_link("install-runtime", "Install one in Settings", |_, _, cx| GamePage::open_runtimes(cx));
-            alerts.push(
-                common::alert(false, None, Some("No NW.js runtime installed"), Some(link.into_any_element()), cx)
-                    .into_any_element(),
-            );
+            let install = self.link("Install one in Settings", runtimes, cx);
+            alert("no-runtime", Some("No NW.js runtime installed"), None, vec![install], false);
         }
         if game.kind() == Kind::Windows && !playable(game, snapshot) && !missing {
             let place = model::runs_in(Some(game), &snapshot.library);
@@ -80,31 +156,26 @@ impl GamePage {
             } else {
                 "Choose where Windows games run"
             };
-            let description = if place.is_some() || nothing {
-                div().child(WINDOWS_HELP).into_any_element()
+            let parts = if place.is_some() || nothing {
+                windows_help()
             } else {
-                common::text_link("pick-place", "Pick a bottle or wrapper in Settings", |_, _, cx| {
-                    GamePage::open_runtimes(cx)
-                })
-                .into_any_element()
+                vec![self.link("Pick a bottle or wrapper in Settings", runtimes, cx)]
             };
-            alerts.push(common::alert(false, None, Some(title), Some(description), cx).into_any_element());
+            alert("windows", Some(title), None, parts, false);
         }
         if let Some(update) = game.update.as_ref().filter(|_| model::update_available(game)) {
             let text = format!(
-                "{} is out on F95zone; this copy is {}.",
+                "{} is out on F95zone; this copy is {}. ",
                 update.latest,
                 update.installed.clone().unwrap_or_default()
             );
-            let link = common::text_link(
-                "open-thread",
-                "Open the thread",
-                cx.listener(|this, _, window, cx| this.open_source(Site::F95, window, cx)),
-            );
-            let description = div().flex().flex_col().child(text).child(link).into_any_element();
-            alerts.push(
-                common::alert(false, Some(Hugeicon::CircleArrowUp01), Some("Update available"), Some(description), cx)
-                    .into_any_element(),
+            let open = self.link("Open the thread", |this, window, cx| this.open_source(Site::F95, window, cx), cx);
+            alert(
+                "update",
+                Some("Update available"),
+                Some(Hugeicon::CircleArrowUp01),
+                vec![Part::Text(text), open],
+                false,
             );
         }
         if let Some(launch) = launch.filter(|launch| launch.outcome == Outcome::Failed && !running) {
@@ -112,6 +183,8 @@ impl GamePage {
             if launch.sandboxed == Some(true) {
                 text.push_str(" If the game needs internet or saves outside its folder, turn off Protection.");
             }
+            // A space before the link, which Electron's markup left out.
+            text.push(' ');
             let fallback = game.runtime.as_ref().and_then(|current| {
                 let mut older: Vec<&str> = snapshot
                     .library
@@ -123,29 +196,23 @@ impl GamePage {
                 older.sort_by(|a, b| model::compare_versions(b, a));
                 older.first().map(|version| version.to_string())
             });
-            // The link goes on its own line, so it never runs into the sentence (Electron had no space).
-            let link = nwjs.then(|| match fallback {
-                Some(version) => common::text_link(
-                    "try-runtime",
-                    format!("Try NW.js {version}"),
-                    cx.listener(move |this, _, window, cx| this.change_runtime(version.clone(), window, cx)),
-                )
-                .into_any_element(),
-                None => common::text_link("older-runtime", "Install an older runtime", |_, _, cx| {
-                    GamePage::open_runtimes(cx)
-                })
-                .into_any_element(),
-            });
+            let mut parts = vec![Part::Text(text)];
+            if nwjs {
+                parts.push(match fallback {
+                    Some(version) => self.link(
+                        format!("Try NW.js {version}"),
+                        move |this, window, cx| this.change_runtime(version.clone(), window, cx),
+                        cx,
+                    ),
+                    None => self.link("Install an older runtime", runtimes, cx),
+                });
+            }
             let ask = (!agents.is_empty()).then(|| self.ask_agent(&agents, launch.id.clone(), "alert", cx));
-            let description = div()
-                .flex()
-                .flex_col()
-                .child(text)
-                .children(link)
-                .when_some(ask, |this, ask| this.child(div().mt_2().child(ask)))
-                .into_any_element();
+            let description =
+                div().child(paragraph("failed", parts)).when_some(ask, |this, ask| this.child(div().mt_2().child(ask)));
             alerts.push(
-                common::alert(false, None, Some("The last launch failed"), Some(description), cx).into_any_element(),
+                common::alert(false, None, Some("The last launch failed"), Some(description.into_any_element()), cx)
+                    .into_any_element(),
             );
         }
         (!alerts.is_empty()).then(|| div().flex().flex_col().gap_2().children(alerts))
@@ -168,13 +235,15 @@ impl GamePage {
         };
         div()
             .flex()
+            .self_start()
             .child(
                 Button::new(SharedString::from(format!("ask-{key}-{launch_id}")))
                     .outline()
                     .small()
                     .child(common::agent_logo(&first.id, 14.))
+                    .font_weight(FontWeight::MEDIUM)
                     .label(format!("Ask {} to fix", first.name))
-                    .when(!others.is_empty(), |button| button.rounded_r_none())
+                    .when(!others.is_empty(), |button| button.joined(Side::Left))
                     .on_click(ask),
             )
             .when(!others.is_empty(), |this| {
@@ -186,9 +255,8 @@ impl GamePage {
                             Button::new(SharedString::from(format!("ask-more-trigger-{key}-{launch_id}")))
                                 .outline()
                                 .small()
+                                .joined(Side::Right)
                                 .w_6()
-                                .rounded_l_none()
-                                .border_l_0()
                                 .icon(Hugeicon::ArrowDown01)
                                 .accessibility_label("Ask another coding agent")
                                 .tooltip("Ask another coding agent"),
@@ -202,20 +270,16 @@ impl GamePage {
                                 .children(others.iter().enumerate().map(|(index, agent)| {
                                     let (weak, popover, agent_id, launch_id) =
                                         (weak.clone(), popover.clone(), agent.id.clone(), launch_id.clone());
-                                    menu_option(
-                                        ("ask-agent", index),
-                                        common::agent_logo(&agent.id, 16.),
-                                        &format!("Ask {}", agent.name),
-                                        None,
-                                        cx,
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
-                                        weak.update(cx, |this, cx| {
-                                            this.open_agent(agent_id.clone(), Some(launch_id.clone()), window, cx)
+                                    common::menu_row(("ask-agent", index), cx)
+                                        .child(common::agent_logo(&agent.id, 16.))
+                                        .child(format!("Ask {}", agent.name))
+                                        .on_click(move |_, window, cx| {
+                                            popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
+                                            weak.update(cx, |this, cx| {
+                                                this.open_agent(agent_id.clone(), Some(launch_id.clone()), window, cx)
+                                            })
+                                            .ok();
                                         })
-                                        .ok();
-                                    })
                                 }))
                                 .into_any_element()
                         }),
@@ -262,7 +326,6 @@ impl GamePage {
     }
 
     fn render_settings(&self, game: &Game, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
         let state = self.state.read(cx);
         let snapshot = &state.snapshot;
         let running = snapshot.is_running(&game.id);
@@ -286,6 +349,7 @@ impl GamePage {
                     this.child(
                         Button::new("save-name")
                             .primary()
+                            .font_weight(FontWeight::MEDIUM)
                             .label("Save")
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.save_name(window, cx))),
@@ -300,7 +364,7 @@ impl GamePage {
         match kind {
             Kind::Windows => {
                 if let Some(steam) = &game.steam {
-                    rows.push(common::note(
+                    rows.push(note(
                         "Runs through",
                         format!("Steam in the “{}” CrossOver bottle, which keeps the game’s updates and DRM working. Play via Aperto runs it in the bottle directly instead.", steam.bottle),
                         cx,
@@ -308,7 +372,7 @@ impl GamePage {
                 } else {
                     rows.push(common::field(
                         "Runs in",
-                        Select::new(&self.place.select).id("game-place").disabled(running),
+                        Select::new(&self.place.select).id("game-place").placeholder(super::default_place(snapshot)).disabled(running),
                         Some("Aperto runs the game's .exe directly, without installing anything in the bottle or wrapper.".into()),
                         cx,
                     ));
@@ -332,17 +396,17 @@ impl GamePage {
                 let hint = self.downgraded.then(|| "Aperto backed up this game's browser data first. Saves may not load in an older runtime.".into());
                 rows.push(common::field("NW.js runtime", Select::new(&self.runtime.select).id("game-runtime").placeholder("None").disabled(running), hint, cx));
             }
-            Kind::Rgss => rows.push(common::note(
+            Kind::Rgss => rows.push(note(
                 "Runs with",
                 "mkxp-z, natively on this Mac, with the RPG Maker RTP when the game needs it. Both are downloaded the first time.",
                 cx,
             )),
-            Kind::Renpy => rows.push(common::note(
+            Kind::Renpy => rows.push(note(
                 "Runs with",
                 "The game's own Mac build if it has one, otherwise the Ren'Py release it was made with, downloaded from renpy.org the first time.",
                 cx,
             )),
-            Kind::Mac => rows.push(common::note("Opens with", "macOS, like double-clicking the app in Finder.", cx)),
+            Kind::Mac => rows.push(note("Opens with", "macOS, like double-clicking the app in Finder.", cx)),
         }
         if kind.sandboxable() {
             let on = self.pending.sandbox.unwrap_or(game.sandbox_on());
@@ -398,28 +462,12 @@ impl GamePage {
             cx,
         ));
 
+        let aside = running.then(|| "Close the game to change how it launches.".to_string());
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .text_base()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Settings")
-                    .when(running, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(theme.muted_foreground)
-                                .child("Close the game to change how it launches."),
-                        )
-                    }),
-            )
+            .child(heading("Settings", aside, cx))
             .child(common::card(rows, cx))
             .into_any_element()
     }
@@ -432,11 +480,10 @@ impl GamePage {
         let running = self.state.read(cx).snapshot.is_running(&game.id);
         let busy = self.busy();
         let list = match &self.plugins {
-            Plugins::Loaded(list) => Some(list.clone()),
+            Plugins::Loaded(list) => Some(list),
             _ => None,
         };
         let game_plugins: Vec<(usize, &aperto_core::meta::plugins::Plugin)> = list
-            .as_ref()
             .map(|list| {
                 list.plugins
                     .iter()
@@ -455,10 +502,10 @@ impl GamePage {
             })
             .collect();
         let on = game_plugins.iter().filter(|(_, plugin)| plugin.enabled).count();
-        let conflict = list.as_ref().is_some_and(|list| list.conflict);
+        let conflict = list.is_some_and(|list| list.conflict);
         let muted = theme.muted_foreground;
         let pixel_fix = self.pending.pixel_fix.unwrap_or(game.pixel_fix_on());
-        let card = list.as_ref().map(|list| {
+        let card = list.map(|list| {
             let hash = list.hash.clone();
             common::card(
                 vec![
@@ -495,7 +542,7 @@ impl GamePage {
             .iter()
             .map(|(index, plugin)| {
                 let (index, enabled) = (*index, plugin.enabled);
-                let hash = list.as_ref().map(|list| list.hash.clone()).unwrap_or_default();
+                let hash = list.map(|list| list.hash.clone()).unwrap_or_default();
                 let name = if plugin.name.is_empty() { "Unnamed entry".to_string() } else { plugin.name.clone() };
                 let label = if plugin.name.is_empty() {
                     "Enable unnamed plugin".to_string()
@@ -512,8 +559,8 @@ impl GamePage {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                            .child(div().truncate().text_xs().text_color(muted).child(if plugin.missing {
+                            .child(div().truncate().type_base().font_weight(FontWeight::MEDIUM).child(name))
+                            .child(div().truncate().type_xs().text_color(muted).child(if plugin.missing {
                                 "Plugin file is missing".to_string()
                             } else {
                                 plugin.description.clone()
@@ -540,7 +587,7 @@ impl GamePage {
                     .into_any_element()
             })
             .collect();
-        let can_restore = list.as_ref().is_some_and(|list| list.can_restore);
+        let can_restore = list.is_some_and(|list| list.can_restore);
         let none = list.is_some() && game_plugins.is_empty();
         let no_match = !game_plugins.is_empty() && shown.is_empty();
         let typed = self.plugin_search.read(cx).value().trim().to_string();
@@ -549,20 +596,9 @@ impl GamePage {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .text_base()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("Plugins")
-                        .when(!game_plugins.is_empty(), |this| {
-                            this.child(div().text_xs().font_weight(FontWeight::NORMAL).text_color(muted).child(format!("{on} of {} on", game_plugins.len())))
-                        }),
-                )
-                .child(div().text_xs().text_color(muted).child("Changes edit the game's own plugin list and apply on the next launch, also outside Aperto."))
-                .when(running, |this| this.child(div().text_xs().text_color(muted).child("Close the game to edit plugins.")))
+                .child(heading("Plugins", (!game_plugins.is_empty()).then(|| format!("{on} of {} on", game_plugins.len())), cx))
+                .child(div().type_xs().text_color(muted).child("Changes edit the game's own plugin list and apply on the next launch, also outside Aperto."))
+                .when(running, |this| this.child(div().type_xs().text_color(muted).child("Close the game to edit plugins.")))
                 .when(conflict, |this| {
                     this.child(common::alert(
                         true,
@@ -573,16 +609,16 @@ impl GamePage {
                     ))
                 })
                 .map(|this| match &self.plugins {
-                    Plugins::Failed(error) => this.child(div().text_color(muted).child(error.clone())),
-                    Plugins::Loading => this.child(div().text_color(muted).child("Reading plugins…")),
+                    Plugins::Failed(error) => this.child(div().type_base().text_color(muted).child(error.clone())),
+                    Plugins::Loading => this.child(div().type_base().text_color(muted).child("Reading plugins…")),
                     _ => this,
                 })
                 .children(card)
-                .when(none, |this| this.child(div().text_color(muted).child("This game has no plugins.")))
+                .when(none, |this| this.child(div().type_base().text_color(muted).child("This game has no plugins.")))
                 .when(!game_plugins.is_empty(), |this| {
                     this.child(Input::new(&self.plugin_search).id("plugin-search").prefix(common::icon(Hugeicon::Search01, 16.).text_color(muted)))
                 })
-                .when(no_match, |this| this.child(div().text_color(muted).child(format!("No plugins match “{typed}”."))))
+                .when(no_match, |this| this.child(div().type_base().text_color(muted).child(format!("No plugins match “{typed}”."))))
                 .when(!rows.is_empty(), |this| {
                     this.child(
                         div().rounded(px(10.)).border_1().border_color(theme.border).children(
@@ -598,12 +634,13 @@ impl GamePage {
                             .child(
                                 Button::new("restore-plugins")
                                     .outline()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .icon(Hugeicon::Undo02)
                                     .label("Restore original")
                                     .disabled(busy || running)
                                     .on_click(cx.listener(|this, _, window, cx| this.open_restore_plugins(window, cx))),
                             )
-                            .child(Button::new("show-backup").ghost().label("Show backup").on_click(cx.listener(|this, _, window, cx| {
+                            .child(Button::new("show-backup").ghost().font_weight(FontWeight::MEDIUM).label("Show backup").on_click(cx.listener(|this, _, window, cx| {
                                 let Some(id) = this.game_id.clone() else { return };
                                 this.run(window, cx, move |core| aperto_core::meta::plugins::backup_file(core, &id), |_, file, _, cx| cx.reveal_path(&file));
                             }))),
@@ -658,33 +695,25 @@ impl GamePage {
             .collect();
         let launches: Vec<&Launch> = library.launches.iter().filter(|launch| launch.game_id == game.id).collect();
         let agents = model::shown_agents(&snapshot.agents, library);
-        let muted = theme.muted_foreground;
         let links: Vec<AnyElement> =
             sites.iter().map(|site| self.link_chip(game, *site, cx).into_any_element()).collect();
         let traces: Vec<AnyElement> =
             launches.iter().take(10).map(|launch| self.trace(game, launch, &agents, cx).into_any_element()).collect();
-        let heading = |text: &'static str| div().text_base().font_weight(FontWeight::MEDIUM).child(text);
         div()
             .flex()
             .flex_col()
             .gap_3()
             .when(!links.is_empty(), |this| {
-                this.child(heading("Links")).child(div().flex().flex_wrap().items_center().gap(px(6.)).children(links))
+                this.child(heading("Links", None, cx))
+                    .child(div().flex().flex_wrap().items_center().gap(px(6.)).children(links))
             })
             .child(
-                div()
-                    .when(!sites.is_empty(), |this| this.mt_3())
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .text_base()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Activity")
-                    .when(launches.len() > 10, |this| {
-                        this.child(div().text_xs().font_weight(FontWeight::NORMAL).text_color(muted).child("Latest 10"))
-                    }),
+                heading("Activity", (launches.len() > 10).then(|| "Latest 10".to_string()), cx)
+                    .when(!sites.is_empty(), |this| this.mt_3()),
             )
-            .when(launches.is_empty(), |this| this.child(div().text_color(muted).child("Not launched yet.")))
+            .when(launches.is_empty(), |this| {
+                this.child(div().type_base().text_color(theme.muted_foreground).child("Not launched yet."))
+            })
             .child(div().flex().flex_col().gap_2().children(traces))
             .into_any_element()
     }
@@ -698,6 +727,7 @@ impl GamePage {
             return Button::new(SharedString::from(format!("find-{}", site.as_str())))
                 .outline()
                 .xsmall()
+                .font_weight(FontWeight::NORMAL)
                 .border_dashed()
                 .text_color(theme.muted_foreground)
                 .child(common::site_logo(site.as_str(), false))
@@ -711,10 +741,12 @@ impl GamePage {
         let update = (site == Site::F95).then(|| game.update.clone()).flatten();
         Popover::new(SharedString::from(format!("link-{}", site.as_str())))
             .anchor(Anchor::TopRight)
+            .p(px(10.))
             .trigger(
                 Button::new(SharedString::from(format!("linked-{}", site.as_str())))
                     .outline()
                     .xsmall()
+                    .font_weight(FontWeight::NORMAL)
                     .child(common::site_logo(site.as_str(), true))
                     .child(label),
             )
@@ -738,7 +770,7 @@ impl GamePage {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(div().text_xs().text_color(muted).child(format!("Linked on {label}")))
+                            .child(div().type_xs().text_color(muted).child(format!("Linked on {label}")))
                             .child(div().font_weight(FontWeight::MEDIUM).child(if link.title.is_empty() {
                                 format!("Thread {}", link.id)
                             } else {
@@ -751,7 +783,7 @@ impl GamePage {
                                     .unwrap_or_default();
                                 this.child(
                                     div()
-                                        .text_xs()
+                                        .type_xs()
                                         .text_color(muted)
                                         .child(format!("Latest version {}{installed}.", update.latest)),
                                 )
@@ -766,17 +798,22 @@ impl GamePage {
                                     .outline()
                                     .small()
                                     .flex_1()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .icon(Hugeicon::LinkSquare02)
                                     .label("Open")
                                     .on_click(action(|this, _, site, window, cx| this.open_source(site, window, cx))),
                             )
                             .when(site != Site::F95, |this| {
                                 this.child(
-                                    Button::new("link-change").outline().small().flex_1().label("Change").on_click(
-                                        action(|_, id, site, window, cx| {
+                                    Button::new("link-change")
+                                        .outline()
+                                        .small()
+                                        .flex_1()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .label("Change")
+                                        .on_click(action(|_, id, site, window, cx| {
                                             crate::ui::metadata_dialog::open(id, site, window, cx)
-                                        }),
-                                    ),
+                                        })),
                                 )
                             })
                             .child(
@@ -784,6 +821,7 @@ impl GamePage {
                                     .ghost()
                                     .small()
                                     .flex_1()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(tokens::destructive())
                                     .label("Unlink")
                                     .on_click(action(|this, id, site, window, cx| {
@@ -815,31 +853,50 @@ impl GamePage {
             .map(|time| time.with_timezone(&chrono::Local).format("%b %-d, %-I:%M %p").to_string())
             .unwrap_or_default();
         let id = launch.id.clone();
+        // A running launch's title shimmers in Electron (a light band sweeping the muted text);
+        // GPUI cannot fill text with a gradient, so it breathes instead.
+        let title = div().min_w_0().truncate().child(launch_title(launch));
+        let title = if launch.outcome == Outcome::Running {
+            title
+                .with_animation(
+                    SharedString::from(format!("trace-title-{}", launch.id)),
+                    Animation::new(Duration::from_secs(2)).repeat().with_easing(pulsating_between(0.4, 1.)),
+                    |title, delta| title.opacity(delta),
+                )
+                .into_any_element()
+        } else {
+            title.into_any_element()
+        };
         div()
             .flex()
             .flex_col()
             .child(
+                // TraceCollapsibleTrigger (gap 4): the TraceLine (gap 8), then the chevron.
                 div()
                     .id(SharedString::from(format!("trace-{}", launch.id)))
                     .test_support()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .text_sm()
+                    .gap_1()
+                    .type_sm()
                     .text_color(color)
                     .cursor_pointer()
                     .hover(move |style| style.text_color(hover))
-                    .child(common::icon(icon, 16.))
                     .child(
                         div()
-                            .when(launch.outcome == Outcome::Running, |this| this.text_color(palette::emerald_500()))
-                            .child(launch_title(launch)),
-                    )
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground.opacity(0.7))
-                            .font_features(common::tabular())
-                            .child(started),
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .child(common::icon(icon, 16.))
+                            .child(title)
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(theme.muted_foreground.opacity(0.7))
+                                    .font_features(common::tabular())
+                                    .child(started),
+                            ),
                     )
                     .child(
                         common::icon(Hugeicon::ArrowRight01, 16.)

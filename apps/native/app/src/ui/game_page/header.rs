@@ -2,10 +2,8 @@
 //! (Play, facts, Finder, terminal and agents, Delete). Spec: ui-main.md §4.2, §4.3.
 
 use super::{DeleteMode, GamePage, playable};
-use crate::theme::palette;
-use crate::ui::common;
-use crate::ui::common::Button;
-use crate::ui::common::Hugeicon;
+use crate::theme::{Type as _, palette};
+use crate::ui::common::{self, Button, Hugeicon, Side};
 use aperto_core::launch::Via;
 use aperto_core::model::{self, Game, Kind, Launch, Place, Slot};
 use gpui_kit::component::Disableable as _;
@@ -79,10 +77,25 @@ impl GamePage {
             ),
             _ => None,
         };
+        // `from-background/10 via-background/40 to-background` over a banner, else from transparent.
+        // GPUI gradients take two stops, so the banner's is two halves.
+        let fade = |from: f32, to: f32| {
+            linear_gradient(
+                180.,
+                linear_color_stop(background.opacity(from), 0.),
+                linear_color_stop(background.opacity(to), 1.),
+            )
+        };
         let gradient = if has_banner {
-            linear_gradient(180., linear_color_stop(background.opacity(0.1), 0.), linear_color_stop(background, 1.))
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().bg(fade(0.1, 0.4)))
+                .child(div().flex_1().bg(fade(0.4, 1.)))
         } else {
-            linear_gradient(180., linear_color_stop(background.opacity(0.), 0.), linear_color_stop(background, 1.))
+            div().absolute().inset_0().bg(fade(0., 1.))
         };
         let controls = div()
             .absolute()
@@ -92,11 +105,12 @@ impl GamePage {
             .gap_2()
             .opacity(0.)
             .group_hover("hero", |style| style.opacity(1.))
+            // Electron's `bg-background/50` loses to the outline's `dark:bg-input/30`, the kit's own.
             .children([Slot::Icon, Slot::Banner].map(|slot| {
                 Button::new(if slot == Slot::Icon { "change-icon" } else { "change-banner" })
                     .outline()
                     .small()
-                    .bg(background.opacity(0.5))
+                    .font_weight(FontWeight::MEDIUM)
                     .icon(Hugeicon::Image01)
                     .label(if slot == Slot::Icon { "Change icon" } else { "Change banner" })
                     .disabled(busy)
@@ -107,7 +121,6 @@ impl GamePage {
                     Button::new("remove-banner")
                         .outline()
                         .small()
-                        .bg(background.opacity(0.5))
                         .icon(Hugeicon::Cancel01)
                         .tooltip("Remove banner")
                         .accessibility_label("Remove banner")
@@ -128,7 +141,7 @@ impl GamePage {
             .flex_shrink_0()
             .overflow_hidden()
             .children(backdrop)
-            .child(div().absolute().inset_0().bg(gradient))
+            .child(gradient)
             .child(
                 div()
                     .relative()
@@ -149,7 +162,7 @@ impl GamePage {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(game.name.clone()))
+                                    .child(div().type_3xl().font_weight(FontWeight::SEMIBOLD).child(game.name.clone()))
                                     .child(
                                         div()
                                             .id("favorite")
@@ -197,7 +210,7 @@ impl GamePage {
                                     .id("game-root")
                                     .mt_1()
                                     .truncate()
-                                    .text_xs()
+                                    .type_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(root.clone())
                                     .tooltip(move |window, cx| Tooltip::new(root.clone()).build(window, cx)),
@@ -212,9 +225,11 @@ impl GamePage {
     /// icon"), else the name's first letter.
     fn render_tile(&self, game: &Game, cx: &App) -> AnyElement {
         let theme = cx.theme();
+        // `ring-1` sits outside the 112px box: a 114px bordered box with -1px margins.
         let tile = div()
             .relative()
-            .size(px(112.))
+            .size(px(114.))
+            .m(px(-1.))
             .flex_shrink_0()
             .rounded(px(18.))
             .overflow_hidden()
@@ -222,24 +237,31 @@ impl GamePage {
             .border_1()
             .border_color(theme.foreground.opacity(0.1));
         match &self.artwork {
+            // Images are not clipped by their parent's corners, so the cover copy has its own.
             Some(artwork) => tile
                 .child(
                     img(artwork.tile.clone())
                         .absolute()
                         .inset_0()
                         .size_full()
+                        .rounded(px(17.))
                         .object_fit(ObjectFit::Cover)
                         .opacity(0.5),
                 )
                 .child(
-                    img(artwork.file.clone()).absolute().inset_0().size_full().p(px(9.)).object_fit(ObjectFit::Contain),
+                    // `p-[8%]` of 112.
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .p(px(9.))
+                        .child(img(artwork.file.clone()).size_full().object_fit(ObjectFit::Contain)),
                 )
                 .into_any_element(),
             None => tile
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(36.))
+                .type_4xl()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted_foreground.opacity(0.6))
                 .child(crate::ui::sidebar::first_letter(&game.name))
@@ -249,16 +271,15 @@ impl GamePage {
 
     /// Tags on one line; those that do not fit are counted in a "+N" chip whose hover card lists them.
     fn render_tag_line(&self, game: &Game, window: &mut Window, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
         let library = &self.state.read(cx).snapshot.library;
         let tags = &game.tags;
-        // Chips are text + 16px padding + 2px border (+14px for a color dot).
+        // Chips are text + 16px padding (+14px for a color dot); their ring sits outside.
         let width = |tag: &str| {
             let dot = if library.tag_color(tag).is_some() { px(14.) } else { px(0.) };
-            common::text_width(tag, px(12.), FontWeight::NORMAL, window, cx) + px(18.) + dot
+            common::text_width(tag, px(12.), FontWeight::NORMAL, window, cx) + px(16.) + dot
         };
         let available = self.tag_line_width.get();
-        let more = common::text_width(&format!("+{}", tags.len()), px(12.), FontWeight::NORMAL, window, cx) + px(18.);
+        let more = common::text_width(&format!("+{}", tags.len()), px(12.), FontWeight::NORMAL, window, cx) + px(16.);
         let mut used = px(0.);
         let mut shown = 0;
         for (index, tag) in tags.iter().enumerate() {
@@ -279,10 +300,12 @@ impl GamePage {
         let hidden: Vec<(String, Option<model::TagColor>)> =
             tags[shown..].iter().map(|tag| (tag.clone(), library.tag_color(tag))).collect();
         let label: SharedString = format!("{} more tags: {}", hidden.len(), tags[shown..].join(", ")).into();
-        let (bg, fg) = (theme.background.opacity(0.5), theme.foreground);
+        // 1px of room above and below for the chips' rings, which the clip would cut.
         div()
             .relative()
-            .mt_2()
+            .mt(px(7.))
+            .mb(px(-1.))
+            .py(px(1.))
             .flex()
             .min_w_0()
             .gap(px(6.))
@@ -295,22 +318,10 @@ impl GamePage {
                     HoverCard::new("more-tags")
                         .anchor(Anchor::TopLeft)
                         .open_delay(Duration::from_millis(150))
+                        // The card lists the tags; Electron gives the chip only an accessible name.
                         .trigger(
-                            div()
-                                .id("more-tags-trigger")
-                                .h_6()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .rounded(px(8.))
-                                .px_2()
-                                .text_xs()
-                                .bg(bg)
-                                .text_color(fg.opacity(0.8))
-                                .border_1()
-                                .border_color(fg.opacity(0.1))
-                                .child(format!("+{count}"))
-                                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)),
+                            chip_frame(div().id("more-tags-trigger").aria_label(label), false, cx)
+                                .child(format!("+{count}")),
                         )
                         .p_2()
                         .content(move |_, _, cx| {
@@ -350,12 +361,15 @@ impl GamePage {
         let runs = runs_with(game, &launches, place.as_ref());
         let crossover = game.steam.is_some() || game.kind() == Kind::Windows;
 
+        // `h-11 min-w-36`, filled inside a transparent 1px border (`bg-clip-padding`): 142 x 42
+        // inside the 1px padding of the group.
         let play = Button::new("play")
             .primary()
             .large()
-            .h(px(44.))
-            .min_w(px(144.))
+            .h(px(42.))
+            .min_w(px(142.))
             .text_base()
+            .font_weight(FontWeight::MEDIUM)
             .child(if running {
                 common::icon(Hugeicon::StopFilled, 16.)
             } else {
@@ -363,7 +377,7 @@ impl GamePage {
             })
             .child(if running { "Stop" } else { "Play" })
             .disabled(busy || (!running && !can_play))
-            .when(!running && steam, |button| button.rounded_r_none().tooltip("Play through Steam"))
+            .when(!running && steam, |button| button.joined(Side::Left).tooltip("Play through Steam"))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_play(Via::Steam, window, cx)));
         let weak = cx.entity().downgrade();
         let how = (!running && steam).then(|| {
@@ -375,11 +389,9 @@ impl GamePage {
                     Button::new("how-to-play-trigger")
                         .primary()
                         .large()
-                        .h(px(44.))
-                        .w_8()
-                        .rounded_l_none()
-                        .border_l_1()
-                        .border_color(theme.primary_foreground.opacity(0.15))
+                        .joined(Side::Right)
+                        .h(px(42.))
+                        .w(px(31.))
                         .icon(Hugeicon::ArrowDown01)
                         .disabled(busy || !can_play)
                         .accessibility_label("Choose how to play")
@@ -407,12 +419,10 @@ impl GamePage {
                         .flex_col()
                         .children(options.into_iter().enumerate().map(|(index, (via, icon, label, hint))| {
                             let (weak, popover) = (weak.clone(), popover.clone());
-                            menu_option(("play-via", index), icon, label, Some(hint), cx).on_click(
-                                move |_, window, cx| {
-                                    popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
-                                    weak.update(cx, |this, cx| this.toggle_play(via, window, cx)).ok();
-                                },
-                            )
+                            menu_option(("play-via", index), icon, label, hint, cx).on_click(move |_, window, cx| {
+                                popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
+                                weak.update(cx, |this, cx| this.toggle_play(via, window, cx)).ok();
+                            })
                         }))
                         .into_any_element()
                 })
@@ -422,7 +432,7 @@ impl GamePage {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+                .child(div().type_xs().text_color(theme.muted_foreground).child(label))
                 .child(value)
         };
         let stars = self.rating.clone().filter(|_| crossover).map(|rating| {
@@ -483,7 +493,7 @@ impl GamePage {
         let root = std::path::PathBuf::from(&game.root);
         let finder = Button::new("show-in-finder")
             .outline()
-            .size(px(36.))
+            .large()
             .icon(Hugeicon::FolderOpen)
             .accessibility_label("Show in Finder")
             .tooltip("Show in Finder")
@@ -492,11 +502,11 @@ impl GamePage {
             let label: SharedString = format!("Open in {}", terminal.name).into();
             let open = Button::new("open-terminal")
                 .outline()
-                .size(px(36.))
+                .large()
                 .icon(Hugeicon::ComputerTerminal01)
                 .accessibility_label(label.clone())
                 .tooltip(label)
-                .when(!agents.is_empty(), |button| button.rounded_r_none())
+                .when(!agents.is_empty(), |button| button.joined(Side::Left))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let Some(id) = this.game_id.clone() else { return };
                     this.act(window, cx, move |core| aperto_core::launch::terminals::open_terminal(core, &id));
@@ -512,58 +522,43 @@ impl GamePage {
                         .trigger(
                             Button::new("agents-trigger")
                                 .outline()
-                                .size(px(36.))
+                                .large()
+                                .joined(Side::Right)
                                 .w_6()
-                                .rounded_l_none()
-                                .border_l_0()
                                 .icon(Hugeicon::ArrowDown01)
                                 .accessibility_label("Open a coding agent")
                                 .tooltip("Open a coding agent in the game's folder"),
                         )
                         .content(move |_, _, cx| {
-                            let muted = cx.theme().muted_foreground;
                             let popover = cx.entity().downgrade();
                             div()
                                 .w(px(232.))
                                 .flex()
                                 .flex_col()
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .py(px(6.))
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(format!("Open in {name} with")),
-                                )
+                                .child(common::menu_note(format!("Open in {name} with"), cx))
                                 .children(agents.iter().enumerate().map(|(index, agent)| {
                                     let (weak, popover, agent_id) = (weak.clone(), popover.clone(), agent.id.clone());
-                                    menu_option(
-                                        ("agent", index),
-                                        common::agent_logo(&agent.id, 16.),
-                                        &agent.name,
-                                        None,
-                                        cx,
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
-                                        let agent = agent_id.clone();
-                                        weak.update(cx, |this, cx| {
-                                            let Some(id) = this.game_id.clone() else { return };
-                                            this.act(window, cx, move |core| {
-                                                aperto_core::launch::agents::open_agent(core, &id, &agent, None)
-                                            });
+                                    common::menu_row(("agent", index), cx)
+                                        .child(common::agent_logo(&agent.id, 16.))
+                                        .child(agent.name.clone())
+                                        .on_click(move |_, window, cx| {
+                                            popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
+                                            let agent = agent_id.clone();
+                                            weak.update(cx, |this, cx| {
+                                                let Some(id) = this.game_id.clone() else { return };
+                                                this.act(window, cx, move |core| {
+                                                    aperto_core::launch::agents::open_agent(core, &id, &agent, None)
+                                                });
+                                            })
+                                            .ok();
                                         })
-                                        .ok();
-                                    })
                                 }))
                                 .child(
-                                    div()
-                                        .px_2()
-                                        .pt(px(6.))
-                                        .pb_1()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child("The agent is told where the game is and how Aperto runs it."),
+                                    common::menu_note(
+                                        "The agent is told where the game is and how Aperto runs it.",
+                                        cx,
+                                    )
+                                    .pb_1(),
                                 )
                                 .into_any_element()
                         }),
@@ -578,7 +573,11 @@ impl GamePage {
                 .anchor(Anchor::TopRight)
                 .p_1()
                 .open(self.delete_menu)
-                .on_open_change(move |open_now, _, cx| {
+                .on_open_change(move |open_now, window, cx| {
+                    // A shift-click deletes from disk at once (below), so the menu stays shut.
+                    if *open_now && window.modifiers().shift {
+                        return;
+                    }
                     open.update(cx, |this, cx| {
                         this.delete_menu = *open_now;
                         cx.notify();
@@ -586,9 +585,10 @@ impl GamePage {
                     .ok();
                 })
                 .trigger(
-                    Button::new("delete-trigger")
-                        .danger()
-                        .size(px(36.))
+                    super::destructive(Button::new("delete-trigger"), cx)
+                        // `icon-lg`, filled inside a transparent 1px border: 34 inside 36.
+                        .size(px(34.))
+                        .m(px(1.))
                         .icon(Hugeicon::Delete02)
                         .accessibility_label("Delete")
                         .tooltip("Delete\nShift-click to delete from disk")
@@ -620,7 +620,7 @@ impl GamePage {
                                 ("delete-option", index),
                                 common::icon(icon, 16.).into_any_element(),
                                 label,
-                                Some(hint),
+                                hint,
                                 cx,
                             )
                             .on_click(move |_, window, cx| {
@@ -639,7 +639,7 @@ impl GamePage {
             .bg(crate::theme::tokens::card().opacity(0.4))
             .px_8()
             .py_4()
-            .child(div().flex().child(play).children(how))
+            .child(div().flex().p(px(1.)).child(play).children(how))
             .child(facts)
             .child(div().ml_auto().flex().gap_2().child(finder).children(terminal_buttons).child(delete))
             .into_any_element()
@@ -655,34 +655,10 @@ fn tag_chip(
     page: WeakEntity<GamePage>,
     cx: &App,
 ) -> Stateful<Div> {
-    let theme = cx.theme();
     let tag_name = tag.to_string();
     let tip: SharedString = format!("Show games tagged {tag}").into();
-    div()
-        .id(("tag-chip", index))
-        .h_6()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .rounded(px(8.))
-        .px_2()
-        .text_xs()
-        .whitespace_nowrap()
+    chip_frame(div().id(("tag-chip", index)), listed, cx)
         .cursor_pointer()
-        .map(|this| {
-            if listed {
-                let hover = theme.secondary.opacity(0.7);
-                this.bg(theme.secondary).text_color(theme.secondary_foreground).hover(move |style| style.bg(hover))
-            } else {
-                let (bg, hover, fg) = (theme.background.opacity(0.5), theme.background.opacity(0.8), theme.foreground);
-                this.bg(bg)
-                    .text_color(fg.opacity(0.8))
-                    .border_1()
-                    .border_color(fg.opacity(0.1))
-                    .hover(move |style| style.bg(hover).text_color(fg))
-            }
-        })
         .when(color.is_some(), |this| this.child(common::tag_dot(color, cx)))
         .child(tag.to_string())
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -691,14 +667,31 @@ fn tag_chip(
         })
 }
 
-/// A popover row: icon, label and an optional muted hint (Play via, agents, Delete options).
-pub(super) fn menu_option(
-    id: impl Into<ElementId>,
-    icon: AnyElement,
-    label: &str,
-    hint: Option<&str>,
-    cx: &App,
-) -> Stateful<Div> {
+/// TagLine's chip: 24px, `rounded-md`, px 8, `text-xs`. On the header it is `background/50` with a
+/// `foreground/10` ring outside its box (a 26px bordered box with -1px margins); in the "+N" card
+/// (`listed`) it is plain `secondary`.
+fn chip_frame(chip: Stateful<Div>, listed: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let chip =
+        chip.flex_shrink_0().flex().items_center().gap(px(6.)).rounded(px(8.)).px_2().type_xs().whitespace_nowrap();
+    if listed {
+        let hover = theme.secondary.opacity(0.7);
+        chip.h_6().bg(theme.secondary).text_color(theme.secondary_foreground).hover(move |style| style.bg(hover))
+    } else {
+        let (bg, hover, fg) = (theme.background.opacity(0.5), theme.background.opacity(0.8), theme.foreground);
+        chip.h(px(26.))
+            .m(px(-1.))
+            .bg(bg)
+            .text_color(fg.opacity(0.8))
+            .border_1()
+            .border_color(fg.opacity(0.1))
+            .hover(move |style| style.bg(hover).text_color(fg))
+    }
+}
+
+/// A popover row with a hint under its label (Play via, Delete): `items-start gap-2.5`, the
+/// 16px icon nudged down 2px to sit on the label's line.
+fn menu_option(id: impl Into<ElementId>, icon: AnyElement, label: &str, hint: &str, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     div()
         .id(id)
@@ -711,9 +704,13 @@ pub(super) fn menu_option(
         .cursor_pointer()
         .hover(|style| style.bg(theme.accent))
         .child(div().mt(px(2.)).child(icon))
-        .child(div().flex().flex_col().child(label.to_string()).when_some(hint, |this, hint| {
-            this.child(div().text_xs().text_color(theme.muted_foreground).child(hint.to_string()))
-        }))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(label.to_string())
+                .child(div().type_xs().text_color(theme.muted_foreground).child(hint.to_string())),
+        )
 }
 
 #[cfg(test)]

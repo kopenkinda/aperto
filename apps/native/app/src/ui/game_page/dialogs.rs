@@ -3,7 +3,7 @@
 //! errors show live; none closes while its task runs.
 
 use super::{DeleteMode, GamePage, Plugins};
-use crate::theme::tokens;
+use crate::theme::{Type as _, tokens};
 use crate::ui::common;
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
@@ -11,13 +11,15 @@ use aperto_core::meta::artwork::ArtworkSource;
 use aperto_core::model::{self, Kind, Slot};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 
+const DELETE_DATA: &str = "Also delete Aperto's browser data for this game. This can include saves.";
+
+/// `DialogDescription`: muted `text-sm`, 8px under the title (the kit's gap).
 fn description(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_sm().text_color(cx.theme().muted_foreground).child(text.into())
+    div().type_sm().text_color(cx.theme().muted_foreground).child(text.into())
 }
 
 impl GamePage {
@@ -40,11 +42,9 @@ impl GamePage {
             };
             let error = this_ref.error.clone();
             let (choose, download, reset) = (page.clone(), page.clone(), page.clone());
-            dialog
-                .w(px(384.))
+            common::dialog(dialog, if slot == Slot::Banner { "Change banner" } else { "Change icon" }, cx)
                 .overlay_closable(!busy)
                 .keyboard(!busy)
-                .title(if slot == Slot::Banner { "Change banner" } else { "Change icon" })
                 .child(
                     div()
                         .flex()
@@ -56,7 +56,7 @@ impl GamePage {
                                 .flex()
                                 .flex_col()
                                 .gap_2()
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Image address"))
+                                .child(div().type_sm().line_height(relative(1.)).font_weight(FontWeight::MEDIUM).child("Image address"))
                                 .child(Input::new(&this_ref.artwork_url).id("artwork-url").disabled(busy)),
                         )
                         .when(custom, |this| {
@@ -68,7 +68,7 @@ impl GamePage {
                                 div()
                                     .flex()
                                     .flex_wrap()
-                                    .text_sm()
+                                    .type_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(text)
                                     .child(div().text_color(cx.theme().foreground).child(common::text_link("artwork-reset", link, move |_, window, cx| {
@@ -76,14 +76,15 @@ impl GamePage {
                                     }))),
                             )
                         })
-                        .when_some(error, |this, error| this.child(div().text_sm().text_color(tokens::destructive()).child(error))),
+                        .when_some(error, |this, error| this.child(div().type_sm().text_color(tokens::destructive()).child(error))),
                 )
                 .footer(
-                    DialogFooter::new()
+                    common::dialog_footer(cx)
                         .child(
                             Button::new("artwork-file")
                                 .outline()
                                 .mr_auto()
+                                .font_weight(FontWeight::MEDIUM)
                                 .icon(Hugeicon::FolderOpen)
                                 .label("Choose file…")
                                 .disabled(busy)
@@ -91,7 +92,7 @@ impl GamePage {
                                     choose.update(cx, |this, cx| this.choose_artwork(slot, window, cx)).ok();
                                 }),
                         )
-                        .child(Button::new("artwork-download").primary().label("Download").loading(busy).disabled(busy || url.is_empty()).on_click(
+                        .child(Button::new("artwork-download").primary().font_weight(FontWeight::MEDIUM).label("Download").loading(busy).disabled(busy || url.is_empty()).on_click(
                             move |_, window, cx| {
                                 download.update(cx, |this, cx| this.download_artwork(slot, window, cx)).ok();
                             },
@@ -170,11 +171,10 @@ impl GamePage {
             let delete_data = this_ref.delete_data;
             let (tick, confirm) = (page.clone(), page.clone());
             let theme = cx.theme();
-            dialog
-                .w(px(384.))
+            let title = if trash { format!("Delete {}?", game.name) } else { format!("Remove {}?", game.name) };
+            common::dialog(dialog, title, cx)
                 .overlay_closable(!busy)
                 .keyboard(!busy)
-                .title(SharedString::from(if trash { format!("Delete {}?", game.name) } else { format!("Remove {}?", game.name) }))
                 .child(
                     div()
                         .flex()
@@ -189,15 +189,19 @@ impl GamePage {
                                     .px_2()
                                     .py(px(6.))
                                     .font_family(crate::theme::MONO)
-                                    .text_xs()
+                                    .type_xs()
                                     .child(folder.to_string_lossy().into_owned()),
                             )
                         })
                         .when(nwjs_remove, |this| {
                             this.child(
+                                // `Label items-start font-normal`: text-sm on tight lines (the kit's
+                                // own label is 1.25).
                                 gpui_kit::component::checkbox::Checkbox::new("delete-data")
                                     .checked(delete_data)
-                                    .label("Also delete Aperto's browser data for this game. This can include saves.")
+                                    .type_sm()
+                                    .accessibility_label(DELETE_DATA)
+                                    .child(div().line_height(relative(1.)).child(DELETE_DATA))
                                     .on_click(move |checked, _, cx| {
                                         tick.update(cx, |this, cx| {
                                             this.delete_data = *checked;
@@ -209,11 +213,11 @@ impl GamePage {
                         }),
                 )
                 .footer(
-                    DialogFooter::new()
-                        .child(Button::new("confirm-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    common::dialog_footer(cx)
+                        .child(Button::new("confirm-cancel").outline().font_weight(FontWeight::MEDIUM).label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(
-                            Button::new("confirm-delete")
-                                .danger()
+                            super::destructive(Button::new("confirm-delete"), cx)
+                                .font_weight(FontWeight::MEDIUM)
                                 .label(match (trash, steam) {
                                     (false, _) => "Remove",
                                     (true, true) => "Uninstall in Steam",
@@ -245,42 +249,48 @@ impl GamePage {
         window.open_dialog(cx, move |dialog, _, cx| {
             let busy = page.upgrade().is_some_and(|this| this.read(cx).busy());
             let restore = page.clone();
-            dialog
-                .w(px(384.))
+            common::dialog(dialog, "Restore original plugins?", cx)
                 .overlay_closable(!busy)
                 .keyboard(!busy)
-                .title("Restore original plugins?")
                 .child(description("This puts back the plugin list from before Aperto first changed it.", cx))
                 .footer(
-                    DialogFooter::new()
+                    common::dialog_footer(cx)
                         .child(
                             Button::new("restore-cancel")
                                 .outline()
+                                .font_weight(FontWeight::MEDIUM)
                                 .label("Cancel")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(Button::new("restore-confirm").danger().label("Restore").disabled(busy).on_click(
-                            move |_, window, cx| {
-                                restore
-                                    .update(cx, |this, cx| {
-                                        let (Some(id), Plugins::Loaded(list)) = (this.game_id.clone(), &this.plugins)
-                                        else {
-                                            return;
-                                        };
-                                        let hash = list.hash.clone();
-                                        this.run(
-                                            window,
-                                            cx,
-                                            move |core| aperto_core::meta::plugins::restore_plugins(core, &id, &hash),
-                                            |this, list, window, cx| {
-                                                this.plugins = Plugins::Loaded(list);
-                                                window.close_dialog(cx);
-                                            },
-                                        );
-                                    })
-                                    .ok();
-                            },
-                        )),
+                        .child(
+                            super::destructive(Button::new("restore-confirm"), cx)
+                                .font_weight(FontWeight::MEDIUM)
+                                .label("Restore")
+                                .disabled(busy)
+                                .on_click(move |_, window, cx| {
+                                    restore
+                                        .update(cx, |this, cx| {
+                                            let (Some(id), Plugins::Loaded(list)) =
+                                                (this.game_id.clone(), &this.plugins)
+                                            else {
+                                                return;
+                                            };
+                                            let hash = list.hash.clone();
+                                            this.run(
+                                                window,
+                                                cx,
+                                                move |core| {
+                                                    aperto_core::meta::plugins::restore_plugins(core, &id, &hash)
+                                                },
+                                                |this, list, window, cx| {
+                                                    this.plugins = Plugins::Loaded(list);
+                                                    window.close_dialog(cx);
+                                                },
+                                            );
+                                        })
+                                        .ok();
+                                }),
+                        ),
                 )
         });
     }

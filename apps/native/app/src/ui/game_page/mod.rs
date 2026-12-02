@@ -16,6 +16,7 @@ use super::common::{self, Picker};
 use super::sidebar::{self, Sidebar};
 use super::tag_editor::{TagEditor, TagsChanged};
 use crate::state::AppState;
+use crate::theme::Type as _;
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::meta::plugins::PluginList;
@@ -23,7 +24,7 @@ use aperto_core::model::{self, Engine, Game, Kind, Place, PlaceApp, Slot};
 use aperto_core::windows::rating::CrossoverRating;
 use aperto_core::{Aperto, Snapshot};
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::select::SelectEvent;
 use gpui_kit::component::spinner::Spinner;
@@ -53,6 +54,17 @@ pub fn playable(game: &Game, snapshot: &Snapshot) -> bool {
         Kind::Windows => model::runs_in(Some(game), &snapshot.library)
             .is_some_and(|place| place.app == PlaceApp::Sikarugir || snapshot.bottles.is_some()),
     }
+}
+
+/// Electron's `destructive` button: `destructive/20` fill, `destructive/30` on hover, red text.
+/// The kit's `.danger()` mixes the theme's danger color, already 20%, down to 20% again (4%) and
+/// uses it as the text color too, so it reads as disabled. The resting fill is a style: the
+/// custom variant's base color would also draw the border, and a disabled [`Button`] otherwise
+/// draws the variant's resting colors.
+fn destructive(button: Button, cx: &App) -> Button {
+    let red = crate::theme::tokens::destructive();
+    let colors = ButtonCustomVariant::new(cx).foreground(red).hover(red.opacity(0.3)).active(red.opacity(0.3));
+    button.custom(colors).bg(red.opacity(0.2)).text_color(red)
 }
 
 type Work = Box<dyn FnOnce(&Arc<Aperto>) -> aperto_core::Result<()> + Send>;
@@ -126,6 +138,7 @@ pub struct GamePage {
     /// A removal asked for from the sidebar before its game was shown here.
     pending_delete: Option<(String, DeleteMode)>,
     archive: archive::ArchiveJob,
+    archive_size: archive::ArchiveSize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -155,11 +168,17 @@ impl GamePage {
                 }
                 _ => {}
             }),
-            cx.subscribe_in(&flags, window, |this, input, event: &InputEvent, window, cx| {
-                if let InputEvent::Blur = event {
+            cx.subscribe_in(&flags, window, |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Blur => {
                     let text = input.read(cx).value().to_string();
                     this.save_flags(text, window, cx);
                 }
+                // The Unity selects and the "custom value" hint read the text.
+                InputEvent::Change => {
+                    this.sync_options(window, cx);
+                    cx.notify();
+                }
+                _ => {}
             }),
             cx.subscribe_in(&tags, window, |this, _, TagsChanged(tags): &TagsChanged, window, cx| {
                 let Some(id) = this.game_id.clone() else { return };
@@ -240,6 +259,7 @@ impl GamePage {
             delete_data: false,
             pending_delete: None,
             archive: archive::ArchiveJob::default(),
+            archive_size: archive::ArchiveSize::default(),
             _subscriptions: subscriptions,
         };
         page.sync(window, cx);
@@ -273,11 +293,8 @@ impl GamePage {
         let snapshot = &self.state.read(cx).snapshot;
         let running = snapshot.is_running(&game.id);
         let runtimes = runtime_choices(snapshot);
-        let place_groups = {
-            let default = model::runs_in(None, &snapshot.library);
-            let empty = default.map_or("Default".to_string(), |place| format!("Default ({})", place.name));
-            common::place_choices(snapshot.bottles.as_deref(), &snapshot.wrappers, empty)
-        };
+        let place_groups =
+            common::place_choices(snapshot.bottles.as_deref(), &snapshot.wrappers, default_place(snapshot));
         let data_dir = self.data_dir(cx);
 
         // Text fields follow outside changes unless they hold an edit of their own.
@@ -323,23 +340,11 @@ impl GamePage {
         }
         let runtime = self.pending.runtime.clone().unwrap_or(game.runtime.clone());
         self.runtime.set(runtimes, runtime.as_deref(), window, cx);
+        // No place of its own shows the default's label as the placeholder, muted as in Electron.
         let place = self.pending.place.clone().unwrap_or(own_place);
-        self.place.set(place_groups, Some(&common::place_key(place.as_ref())), window, cx);
-        let text = self.flags.read(cx).value().to_string();
-        for (index, option) in [&model::UNITY_DISPLAY, &model::UNITY_GRAPHICS].into_iter().enumerate() {
-            let chosen = model::chosen_option(option, &text);
-            let mut choices: Vec<common::Choice> = option
-                .choices
-                .iter()
-                .enumerate()
-                .map(|(index, choice)| common::Choice::new(index.to_string(), choice.label))
-                .collect();
-            if chosen.is_none() {
-                choices.push(common::Choice { disabled: true, ..common::Choice::new("custom", "Custom") });
-            }
-            let value = chosen.map_or("custom".to_string(), |index| index.to_string());
-            self.options[index].set(common::Groups::flat(choices), Some(&value), window, cx);
-        }
+        let place = place.map(|place| common::place_key(Some(&place)));
+        self.place.set(place_groups, place.as_deref(), window, cx);
+        self.sync_options(window, cx);
 
         // Images: the glow and tile copies are made once per artwork address.
         let address = game.artwork.clone().unwrap_or_default();
@@ -358,6 +363,25 @@ impl GamePage {
         }
         self.was_running = running;
         cx.notify();
+    }
+
+    /// The Unity Display and Graphics selects follow the flags text, as typed.
+    fn sync_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.flags.read(cx).value().to_string();
+        for (index, option) in [&model::UNITY_DISPLAY, &model::UNITY_GRAPHICS].into_iter().enumerate() {
+            let chosen = model::chosen_option(option, &text);
+            let mut choices: Vec<common::Choice> = option
+                .choices
+                .iter()
+                .enumerate()
+                .map(|(index, choice)| common::Choice::new(index.to_string(), choice.label))
+                .collect();
+            if chosen.is_none() {
+                choices.push(common::Choice { disabled: true, ..common::Choice::new("custom", "Custom") });
+            }
+            let value = chosen.map_or("custom".to_string(), |index| index.to_string());
+            self.options[index].set(common::Groups::flat(choices), Some(&value), window, cx);
+        }
     }
 
     /// Before the page leaves a game: GPUI sends the flags field's Blur on the next frame,
@@ -417,27 +441,15 @@ impl GamePage {
         } else {
             // Unknown engines just get no controls; the flags text still works.
             let id = game.id.clone();
-            self.lookup(
-                cx,
-                move |core| core.game(&id).map(|game| aperto_core::windows::engine(&game)),
-                |this, engine| this.engine = engine,
-            );
+            let task = self.state.update(cx, |state, cx| {
+                state.command(cx, move |core| core.game(&id).map(|game| aperto_core::windows::engine(&game)))
+            });
+            self.follow(task, cx, |this, engine| this.engine = engine.ok().flatten());
         }
         // Games that run through CrossOver show how well CodeWeavers rates them.
         if game.steam.is_some() || game.kind() == Kind::Windows {
-            let job = super::settings::widgets::rating(game.name.clone(), cx);
-            let id = game.id.clone();
-            cx.spawn(async move |this, cx| {
-                let rating = job.await;
-                this.update(cx, |this, cx| {
-                    if this.game_id.as_deref() == Some(id.as_str()) {
-                        this.rating = rating;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
+            let task = super::settings::widgets::rating(game.name.clone(), cx);
+            self.follow(task, cx, |this, rating| this.rating = rating);
         }
         if let Some((id, mode)) = self.pending_delete.take()
             && id == game.id
@@ -472,17 +484,11 @@ impl GamePage {
         .detach();
     }
 
-    /// A quiet lookup for the current game (engine, rating): failures show nothing.
-    fn lookup<T: Send + 'static>(
-        &mut self,
-        cx: &mut Context<Self>,
-        work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<T> + Send + 'static,
-        done: impl FnOnce(&mut Self, T) + 'static,
-    ) {
+    /// Hands a quiet lookup's result (engine, rating) to `done` while its game is still shown.
+    fn follow<T: 'static>(&self, task: Task<T>, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, T) + 'static) {
         let id = self.game_id.clone();
-        let task = self.state.update(cx, |state, cx| state.command(cx, work));
         cx.spawn(async move |this, cx| {
-            let Ok(value) = task.await else { return };
+            let value = task.await;
             this.update(cx, |this, cx| {
                 if this.game_id == id {
                     done(this, value);
@@ -755,14 +761,14 @@ impl GamePage {
                     .flex_col()
                     .items_center()
                     .gap_1()
-                    .child(div().text_lg().font_weight(FontWeight::MEDIUM).child(title))
-                    .child(div().max_w(px(384.)).text_sm().text_color(theme.muted_foreground).child(body)),
+                    .child(div().type_lg().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(div().max_w(px(384.)).type_sm().text_color(theme.muted_foreground).child(body)),
             )
             .child(
                 Button::new("empty-action")
                     .primary()
                     .large()
-                    .h_9()
+                    .font_weight(FontWeight::MEDIUM)
                     .map(
                         |button| {
                             if scanning { button.child(Spinner::new()) } else { button.icon(Hugeicon::FolderOpen) }
@@ -789,6 +795,11 @@ enum Toggle {
     Sandbox,
 }
 
+/// The "Runs in" choice that picks no place of the game's own.
+fn default_place(snapshot: &Snapshot) -> String {
+    model::runs_in(None, &snapshot.library).map_or("Default".to_string(), |place| format!("Default ({})", place.name))
+}
+
 /// Installed runtimes, newest first ("None" is only shown, never offered).
 fn runtime_choices(snapshot: &Snapshot) -> common::Groups {
     let mut versions: Vec<&str> = snapshot.library.runtimes.iter().map(|runtime| runtime.version.as_str()).collect();
@@ -812,7 +823,11 @@ impl Render for GamePage {
                 .justify_center()
                 .child(Spinner::new().with_size(px(24.)).color(theme.muted_foreground))
                 .into_any_element()
-        } else if let Some(entry) = sidebar::selected_archive(state).cloned() {
+        } else if let Some(entry) = sidebar::selected_archive(state)
+            // With only archived entries listed, the first one shows, as the first game would.
+            .or_else(|| state.snapshot.library.games.is_empty().then(|| state.snapshot.archives.first()).flatten())
+            .cloned()
+        {
             self.render_archive(&entry, window, cx)
         } else if state.snapshot.library.games.is_empty() {
             self.render_empty(cx)
