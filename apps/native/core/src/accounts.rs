@@ -433,7 +433,7 @@ pub fn import_electron_secrets(core: &Aperto) -> Result<()> {
     // Development and tests never read the user's Keychain (see `Accounts::new`).
     let real = crate::store::home().join("Library/Application Support/Aperto");
     let password = (!cfg!(test) && core.data_dir == real)
-        .then(|| security_framework::passwords::get_generic_password("Aperto Safe Storage", "Aperto"))
+        .then(|| security_framework::passwords::get_generic_password("Aperto Safe Storage", "Aperto Key"))
         .and_then(|password| password.inspect_err(|error| log::warn!("No Electron Keychain key: {error}")).ok());
     import_secrets(core, password.as_deref())
 }
@@ -453,7 +453,10 @@ fn import_secrets(core: &Aperto, password: Option<&[u8]>) -> Result<()> {
             None => log::warn!("The Electron app's {file} could not be decrypted; sign in again."),
         }
     }
-    std::fs::write(secrets.join(IMPORTED), "")?;
+    // Without the Keychain key nothing could be decrypted, so the next start tries again.
+    if password.is_some() {
+        std::fs::write(secrets.join(IMPORTED), "")?;
+    }
     Ok(())
 }
 
