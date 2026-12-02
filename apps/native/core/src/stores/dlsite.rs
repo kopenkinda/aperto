@@ -46,7 +46,6 @@ pub fn finish_sign_in(core: &Aperto, result: SignInResult) -> Result<()> {
         return Ok(());
     }
     core.accounts.set_cookies(StoreSite::Dlsite, Some(&result.cookies))?;
-    core.stores.forget_owned(StoreSite::Dlsite);
     core.accounts.set(StoreSite::Dlsite, AccountState::SignedIn { name: NAME.into() });
     Ok(())
 }
@@ -56,16 +55,13 @@ pub fn verify(core: &Aperto) -> Result<AccountState> {
     let read = jar.clone();
     let checked = session_get(&mut jar, PURCHASES, Some(Duration::from_secs(20)));
     core.accounts.keep_refreshed(StoreSite::Dlsite, &read, &jar)?;
-    Ok(match checked {
-        Ok((response, _)) if matches!(response.status().as_u16(), 401 | 403) => {
-            AccountState::Expired { name: NAME.into() }
-        }
-        Ok(_) => AccountState::SignedIn { name: NAME.into() },
-        Err(error) => {
-            log::warn!("Could not check the DLsite account: {error:#}");
-            AccountState::SignedIn { name: NAME.into() }
-        }
-    })
+    // Anything but a yes or a refusal is inconclusive: the caller keeps the last known state.
+    let status = checked?.0.status();
+    match status.as_u16() {
+        401 | 403 => Ok(AccountState::Expired { name: NAME.into() }),
+        _ if status.is_success() => Ok(AccountState::SignedIn { name: NAME.into() }),
+        _ => bail!("DLsite's purchases answered HTTP {status}"),
+    }
 }
 
 /// Work numbers in a purchases response (array, `{works}`, or `{sales}`).
