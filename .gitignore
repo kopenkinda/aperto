@@ -14,3 +14,6 @@ __pycache__/
 
 # Local scratch work, such as the launch video and README banner sources.
 .scratch/
+
+# Rust build output (apps/native).
+/target/

@@ -1,0 +1,133 @@
+//! Aperto's palette: shadcn "neutral", always dark (spec: ui-main.md §1). Owner: ui-main.
+//!
+//! gpui-kit theme JSON takes `#rrggbb[aa]` (not oklch), so the CSS tokens are converted here.
+//! Unknown keys are silently ignored: check names against gpui-component's `theme/schema.rs`.
+//! TODO(ui-main): bundle the static Geist TTFs and set `font_family` (cookbook §2.1).
+
+use aperto_core::model::TagColor;
+use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::*;
+
+const APERTO_THEME: &str = r##"{
+  "name": "Aperto",
+  "themes": [{
+    "name": "Aperto Dark",
+    "mode": "dark",
+    "radius": 8,
+    "radius.lg": 10,
+    "colors": {
+      "background": "#0a0a0a",
+      "foreground": "#fafafa",
+      "popover.background": "#171717",
+      "popover.foreground": "#fafafa",
+      "primary.background": "#e5e5e5",
+      "primary.foreground": "#171717",
+      "primary.hover.background": "#e5e5e5cc",
+      "primary.active.background": "#d4d4d4",
+      "secondary.background": "#262626",
+      "secondary.foreground": "#fafafa",
+      "secondary.hover.background": "#2e2e2e",
+      "secondary.active.background": "#363636",
+      "muted.background": "#262626",
+      "muted.foreground": "#a1a1a1",
+      "accent.background": "#262626",
+      "accent.foreground": "#fafafa",
+      "danger.background": "#ff646733",
+      "danger.foreground": "#ff6467",
+      "danger.hover.background": "#ff64674d",
+      "danger.active.background": "#ff646766",
+      "border": "#ffffff1a",
+      "input.border": "#ffffff26",
+      "ring": "#737373",
+      "caret": "#fafafa",
+      "selection.background": "#737373",
+      "link": "#e5e5e5",
+      "link.hover": "#fafafa",
+      "sidebar.background": "#171717",
+      "sidebar.foreground": "#fafafa",
+      "sidebar.primary.background": "#1447e6",
+      "sidebar.primary.foreground": "#fafafa",
+      "sidebar.accent.background": "#262626",
+      "sidebar.accent.foreground": "#fafafa",
+      "sidebar.border": "#ffffff1a",
+      "list.background": "#00000000",
+      "list.hover.background": "#262626",
+      "list.active.background": "#262626",
+      "list.active.border": "#00000000",
+      "title_bar.background": "#0a0a0a",
+      "title_bar.border": "#00000000",
+      "switch.background": "#ffffff33",
+      "progress.bar.background": "#2b7fff",
+      "chart.1": "#d4d4d4",
+      "chart.2": "#737373",
+      "chart.3": "#525252",
+      "chart.4": "#404040",
+      "chart.5": "#262626",
+      "overlay": "#0000001a"
+    }
+  }]
+}"##;
+
+/// Installs the theme. Call right after `gpui_kit::init`, before opening windows.
+pub fn init(cx: &mut App) {
+    ThemeRegistry::global_mut(cx).load_themes_from_str(APERTO_THEME).expect("valid theme json");
+    let dark = ThemeRegistry::global(cx).themes()["Aperto Dark"].clone();
+    Theme::update(cx, |theme| theme.dark_theme = dark);
+    Theme::change(ThemeMode::Dark, None, cx);
+    Theme::update(cx, |theme| theme.font_size = px(14.));
+}
+
+/// Window background before the first paint.
+pub const WINDOW_BACKGROUND: u32 = 0x0a0a0a;
+
+/// Fixed Tailwind colors the Electron app uses outside the tokens.
+pub mod palette {
+    use gpui_kit::{Hsla, rgb};
+
+    /// Update icon, download ring and bars.
+    pub fn blue_500() -> Hsla {
+        rgb(0x2b7fff).into()
+    }
+
+    /// Running dot.
+    pub fn emerald_500() -> Hsla {
+        rgb(0x00bc7d).into()
+    }
+
+    /// Favorite star, CrossOver stars.
+    pub fn amber_400() -> Hsla {
+        rgb(0xffb900).into()
+    }
+}
+
+/// Tag dot color; `None` (uncolored) is muted at 40% (use `cx.theme().muted_foreground.opacity(0.4)`).
+pub fn tag_dot(color: TagColor) -> Hsla {
+    rgb(match color {
+        TagColor::Red => 0xfb2c36,
+        TagColor::Orange => 0xff6900,
+        TagColor::Amber => 0xffb900,
+        TagColor::Green => 0x00c950,
+        TagColor::Teal => 0x00bba7,
+        TagColor::Blue => 0x2b7fff,
+        TagColor::Violet => 0x8e51ff,
+        TagColor::Pink => 0xf6339a,
+    })
+    .into()
+}
+
+/// Tag chip (TagEditor field) background and text: the dot color at 15% (amber 20%) and its
+/// 300 shade (amber 200).
+pub fn tag_chip(color: TagColor) -> (Hsla, Hsla) {
+    let alpha = if color == TagColor::Amber { 0.2 } else { 0.15 };
+    let text = rgb(match color {
+        TagColor::Red => 0xffa2a2,
+        TagColor::Orange => 0xffb86a,
+        TagColor::Amber => 0xfee685,
+        TagColor::Green => 0x7bf1a8,
+        TagColor::Teal => 0x46ecd5,
+        TagColor::Blue => 0x8ec5ff,
+        TagColor::Violet => 0xc4b4ff,
+        TagColor::Pink => 0xfda5d5,
+    });
+    (tag_dot(color).opacity(alpha), text.into())
+}

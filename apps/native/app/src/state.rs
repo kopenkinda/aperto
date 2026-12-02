@@ -1,0 +1,162 @@
+//! `AppState`: the one GPUI entity every view reads (in both windows). It holds the core
+//! context, the latest snapshot, and the UI state shared by the sidebar and the game page.
+//! Shared shape; only the integrator changes it. Views call core through [`AppState::command`].
+
+use aperto_core::model::{self, Filters, Game, Sort};
+use aperto_core::{Aperto, Event, Snapshot};
+use futures::StreamExt as _;
+use gpui_kit::{prelude::*, *};
+use std::sync::Arc;
+
+pub struct AppState {
+    /// `None` when the library failed to load (then `load_error` says why).
+    pub core: Option<Arc<Aperto>>,
+    pub load_error: Option<String>,
+    /// The latest snapshot; `loaded` turns true with the first one.
+    pub snapshot: Snapshot,
+    pub loaded: bool,
+    /// The game the user picked; see [`AppState::shown_game`] for what the page shows.
+    pub selected: Option<String>,
+    /// Sidebar search text (`tag:` terms included).
+    pub search: String,
+    pub filters: Filters,
+    pub sort: Sort,
+    refreshing: Option<Task<()>>,
+    refresh_again: bool,
+}
+
+/// Lets any window reach the one `Entity<AppState>`.
+pub struct GlobalAppState(pub Entity<AppState>);
+impl Global for GlobalAppState {}
+
+impl AppState {
+    pub fn global(cx: &App) -> Entity<AppState> {
+        cx.global::<GlobalAppState>().0.clone()
+    }
+
+    /// Opens the library in `data_dir`, registers the global, forwards core events to the main
+    /// thread, and starts the startup work. Notifications go to `notify(title, body, cx)`.
+    pub fn init(data_dir: &std::path::Path, notify: fn(&str, &str, &mut App), cx: &mut App) -> Entity<AppState> {
+        let (core, load_error) = match Aperto::open(data_dir) {
+            Ok(core) => (Some(core), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
+        let state = cx.new(|_| AppState {
+            core: core.clone(),
+            load_error,
+            snapshot: Snapshot::default(),
+            loaded: false,
+            selected: None,
+            search: String::new(),
+            filters: Filters::default(),
+            sort: Sort::default(),
+            refreshing: None,
+            refresh_again: false,
+        });
+        cx.set_global(GlobalAppState(state.clone()));
+        if let Some(core) = core {
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<Event>();
+            core.listen(move |event| {
+                let _ = tx.unbounded_send(event);
+            });
+            let weak = state.downgrade();
+            cx.spawn(async move |cx| {
+                while let Some(event) = rx.next().await {
+                    let handled = cx.update(|cx| match event {
+                        Event::Changed => weak.update(cx, |state, cx| state.refresh(cx)).is_ok(),
+                        Event::Notify { title, body } => {
+                            notify(&title, &body, cx);
+                            true
+                        }
+                    });
+                    if !handled {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            core.startup();
+            state.update(cx, |state, cx| state.refresh(cx));
+        }
+        state
+    }
+
+    /// Rebuilds the snapshot off the main thread (coalesced: one at a time, one more if asked
+    /// meanwhile), then re-renders every observer.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.core.clone() else { return };
+        if self.refreshing.is_some() {
+            self.refresh_again = true;
+            return;
+        }
+        let work = cx.background_spawn(async move { core.snapshot() });
+        self.refreshing = Some(cx.spawn(async move |this, cx| {
+            let snapshot = work.await;
+            this.update(cx, |this, cx| {
+                this.refreshing = None;
+                if snapshot.revision >= this.snapshot.revision {
+                    this.snapshot = snapshot;
+                    this.loaded = true;
+                    cx.notify();
+                }
+                if std::mem::take(&mut this.refresh_again) {
+                    this.refresh(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Runs blocking core work on the background pool, then refreshes the snapshot. The task
+    /// resolves on the main thread with the result; errors carry the copy to show
+    /// (`error.to_string()`; skip `aperto_core::error::is_cancelled` ones).
+    pub fn command<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<T> + Send + 'static,
+    ) -> Task<aperto_core::Result<T>> {
+        let Some(core) = self.core.clone() else {
+            let error = self.load_error.clone().unwrap_or_default();
+            return Task::ready(Err(anyhow::anyhow!(error)));
+        };
+        let job = cx.background_spawn(async move { work(&core) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| this.refresh(cx)).ok();
+            result
+        })
+    }
+
+    /// The main window became active (throttled scan in core).
+    pub fn focused(&self) {
+        if let Some(core) = &self.core {
+            core.focused();
+        }
+    }
+
+    /// Listed games after search and filters, in the chosen order.
+    pub fn visible_games(&self) -> Vec<&Game> {
+        let snapshot = &self.snapshot;
+        let now = model::now_ms();
+        let games = snapshot.library.games.iter().filter(|game| {
+            model::matches_game(game, &self.filters, &self.search, &snapshot.running, &snapshot.missing, now)
+        });
+        model::sort_games(games, self.sort, &snapshot.library.launches)
+    }
+
+    /// "Something is always open": the selected game if still listed (even when filtered out),
+    /// else the first visible game, else the first game.
+    pub fn shown_game(&self) -> Option<&Game> {
+        let games = &self.snapshot.library.games;
+        self.selected
+            .as_deref()
+            .and_then(|id| games.iter().find(|game| game.id == id))
+            .or_else(|| self.visible_games().first().copied())
+            .or(games.first())
+    }
+
+    pub fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.selected = id;
+        cx.notify();
+    }
+}

@@ -1,0 +1,96 @@
+//! Library-wide settings and other one-field edits (Electron commands of the same names).
+//! Complete; owned by the integrator.
+
+use crate::Aperto;
+use crate::error::Result;
+use crate::model::{HookEvent, Site, StoreSite};
+use std::sync::Arc;
+
+/// Saves the games folder as picked (`None` stops using it; games stay). The caller then runs a
+/// requested scan (`scan::scan_games_folder(core, true)`), as "Choose" does.
+pub fn set_games_folder(core: &Aperto, folder: Option<String>) -> Result<()> {
+    core.store.update(|library| Ok(library.games_folder = folder))
+}
+
+/// Terminal bundle id; `None` is automatic.
+pub fn set_terminal(core: &Aperto, terminal: Option<String>) -> Result<()> {
+    core.store.update(|library| Ok(library.terminal = terminal))
+}
+
+/// A blank script removes the hook; otherwise it is stored as typed.
+pub fn set_hook(core: &Aperto, event: HookEvent, script: &str) -> Result<()> {
+    let script = (!script.trim().is_empty()).then(|| script.to_string());
+    core.store.update(|library| Ok(library.hooks.get_or_insert_default().set(event, script)))
+}
+
+/// One default place for Windows games: a wrapper clears the bottle and the other way round;
+/// both `None` is "Nowhere chosen".
+pub fn set_default_place(core: &Aperto, bottle: Option<String>, wrapper: Option<String>) -> Result<()> {
+    core.store.update(|library| {
+        library.default_bottle = if wrapper.is_some() { None } else { bottle };
+        library.default_wrapper = wrapper;
+        Ok(())
+    })
+}
+
+/// Sites shown on game pages, stored deduped in display order. The UI sends the saved list
+/// (`link_sites` or `[steam]`) with one site added or removed, so hidden adult sites keep theirs.
+pub fn set_link_sites(core: &Aperto, sites: &[Site]) -> Result<()> {
+    let sites = Site::ALL.into_iter().filter(|site| sites.contains(site)).collect();
+    core.store.update(|library| Ok(library.link_sites = Some(sites)))
+}
+
+/// Coding agents left out of game pages, by command.
+pub fn set_hidden_agents(core: &Aperto, agents: &[String]) -> Result<()> {
+    let mut hidden: Vec<String> = Vec::new();
+    for agent in agents {
+        if !hidden.contains(agent) {
+            hidden.push(agent.clone());
+        }
+    }
+    core.store.update(|library| Ok(library.hidden_agents = Some(hidden)))
+}
+
+/// Shows F95zone and DLsite. Steam's owned list leaves adult games out while it is off, so its
+/// cached list is dropped; turning it on checks for updates if the last check is stale.
+pub fn set_adult_content(core: &Arc<Aperto>, on: bool) -> Result<()> {
+    core.store.update(|library| Ok(library.adult_content = Some(on)))?;
+    core.stores.forget_owned(StoreSite::Steam);
+    if on {
+        core.background("update check", crate::meta::updates::check_updates_if_stale);
+    }
+    Ok(())
+}
+
+/// Stars or unstars a game.
+pub fn set_favorite(core: &Aperto, id: &str, favorite: bool) -> Result<()> {
+    let _lock = core.lock(id)?;
+    core.game(id)?;
+    core.store.update(|library| {
+        if let Some(game) = library.game_mut(id) {
+            game.favorite = Some(favorite);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::HookEvent;
+
+    #[test]
+    fn keeps_one_default_place_ordered_link_sites_and_blank_hooks_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Aperto::open(dir.path()).unwrap();
+        set_default_place(&core, Some("Steam".into()), None).unwrap();
+        set_default_place(&core, Some("Steam".into()), Some("Games".into())).unwrap();
+        let library = core.library();
+        assert_eq!((library.default_bottle, library.default_wrapper.as_deref()), (None, Some("Games")));
+        set_link_sites(&core, &[Site::Dlsite, Site::Steam, Site::Dlsite]).unwrap();
+        assert_eq!(core.library().link_sites.unwrap(), [Site::Steam, Site::Dlsite]);
+        set_hook(&core, HookEvent::GameEnd, "open -a Slack").unwrap();
+        set_hook(&core, HookEvent::GameEnd, "   ").unwrap();
+        assert_eq!(core.library().hook(HookEvent::GameEnd), None);
+    }
+}
