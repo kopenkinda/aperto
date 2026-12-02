@@ -47,11 +47,11 @@ pub fn verify(core: &Aperto) -> Result<AccountState> {
     })
 }
 
-pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
+pub fn owned_games(core: &Aperto, generation: u64) -> Result<Vec<OwnedGame>> {
     let key = key(core)?;
     let mut games = Vec::new();
     for page in 1..=50 {
-        let body = call(core, &key, &format!("/profile/owned-keys?page={page}"))?;
+        let body = call(core, generation, &key, &format!("/profile/owned-keys?page={page}"))?;
         let (found, last) = owned_page(&body);
         games.extend(found);
         if last {
@@ -70,8 +70,10 @@ pub fn download(
     cancel: &Cancel,
     on_progress: OnProgress,
 ) -> Result<PathBuf> {
+    let generation = core.accounts.generation(StoreSite::Itch);
     let key = key(core)?;
-    let uploads = call(core, &key, &format!("/games/{}/uploads?download_key_id={}", game.game_id, game.id))?;
+    let uploads =
+        call(core, generation, &key, &format!("/games/{}/uploads?download_key_id={}", game.game_id, game.id))?;
     let upload = choose_upload(&uploads, &game.title)?;
     let failed = || anyhow!("{} could not be downloaded from itch.io. Try again.", game.title);
     let mut response = download_request(&format!("{API}/uploads/{}/download?download_key_id={}", upload.id, game.id))
@@ -79,7 +81,7 @@ pub fn download(
         .call()
         .map_err(|_| failed())?;
     if matches!(response.status().as_u16(), 401 | 403) {
-        core.accounts.expire(StoreSite::Itch);
+        core.accounts.expire_since(StoreSite::Itch, generation);
     }
     if !response.status().is_success() {
         return Err(failed());
@@ -98,8 +100,9 @@ fn key(core: &Aperto) -> Result<String> {
     core.accounts.credential(StoreSite::Itch)?.context("Sign in to itch.io in Settings first.")
 }
 
-/// A call to itch.io's API with the user's key. A refused key marks the account expired.
-fn call(core: &Aperto, key: &str, path: &str) -> Result<Value> {
+/// A call to itch.io's API with the user's key. A refused key marks the account expired, unless it
+/// changed since `generation` (see [`crate::accounts::Accounts::expire_since`]).
+fn call(core: &Aperto, generation: u64, key: &str, path: &str) -> Result<Value> {
     let Ok(mut response) = net::agent(Duration::from_secs(20))
         .get(format!("{API}{path}"))
         .header("Authorization", format!("Bearer {key}"))
@@ -115,7 +118,7 @@ fn call(core: &Aperto, key: &str, path: &str) -> Result<Value> {
         .map(|errors| errors.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if errors.contains(&"invalid key") || matches!(response.status().as_u16(), 401 | 403) {
-        core.accounts.expire(StoreSite::Itch);
+        core.accounts.expire_since(StoreSite::Itch, generation);
         bail!(REFUSED);
     }
     match body {
@@ -125,7 +128,7 @@ fn call(core: &Aperto, key: &str, path: &str) -> Result<Value> {
 }
 
 fn profile(core: &Aperto, key: &str) -> Result<String> {
-    let body = call(core, key, "/profile")?;
+    let body = call(core, core.accounts.generation(StoreSite::Itch), key, "/profile")?;
     let user = &body["user"];
     let name = user["display_name"].as_str().filter(|name| !name.is_empty()).or(user["username"].as_str());
     Ok(name.context(UNREACHABLE)?.to_string())

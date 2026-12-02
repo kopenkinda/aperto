@@ -232,16 +232,27 @@ impl Store {
     /// from `change` writes nothing. Do not call other store methods inside `change`.
     ///
     /// An outside edit the watcher has not taken up yet is taken up first, so this write keeps it;
-    /// one that lands while `change` runs fails the write rather than being overwritten.
+    /// one that does not read as a library (perhaps half-written), or that lands while `change`
+    /// runs, fails the write rather than being overwritten.
     pub fn update<T>(&self, change: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
+        const UNREADABLE: &str =
+            "library.json was changed outside Aperto and cannot be read. Fix or undo that change, then try again.";
         let mut inner = self.lock();
-        let on_disk = fs::read_to_string(&self.file).ok();
-        if let Some(text) = &on_disk {
-            adopt(&mut inner, text);
+        let on_disk = match fs::read_to_string(&self.file) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => bail!(UNREADABLE),
+        };
+        if let Some(text) = &on_disk
+            && inner.written.as_deref() != Some(text)
+            && !adopt(&mut inner, text)
+        {
+            bail!(UNREADABLE);
         }
         let mut next = inner.library.clone();
         let value = change(&mut next)?;
-        self.store_images(&inner.library, &mut next);
+        // Removed only once the write succeeded: until then the current library still shows them.
+        let unused = self.store_images(&inner.library, &mut next);
         atomic_write(&self.previous_file(), model::encode_compact(&inner.library).as_bytes(), 0o600, None)?;
         let text = model::encode(&next);
         let unchanged = || {
@@ -255,6 +266,9 @@ impl Store {
         inner.library = next;
         inner.revision += 1;
         drop(inner);
+        for file in unused {
+            let _ = fs::remove_file(file);
+        }
         self.notifier.changed();
         Ok(value)
     }
@@ -308,10 +322,11 @@ impl Store {
         self.read(|library| library.game(&host).and_then(|game| image_file(address, game, &self.dir)))
     }
 
-    /// Writes the next library's inline images to files, removes files of images it no longer
-    /// shows, and moves those of a game whose folder changed. An image that cannot be written,
-    /// as on a read-only drive, stays inline.
-    fn store_images(&self, previous: &Library, next: &mut Library) {
+    /// Writes the next library's inline images to files and copies those of a game whose folder
+    /// changed; returns the files of `previous` that `next` no longer uses. An image that cannot be
+    /// written, as on a read-only drive, stays inline.
+    fn store_images(&self, previous: &Library, next: &mut Library) -> Vec<PathBuf> {
+        let mut unused = Vec::new();
         for game in &mut next.games {
             let old = previous.game(&game.id);
             for slot in Slot::ALL {
@@ -333,7 +348,7 @@ impl Store {
                         continue;
                     }
                     if let Some(from) = from.filter(|from| *from != file) {
-                        let _ = fs::remove_file(from);
+                        unused.push(from);
                     }
                     game.set_image(slot, Some(address));
                 } else if let Some(from) = from {
@@ -344,16 +359,17 @@ impl Store {
                             let moved =
                                 to.parent().map(fs::create_dir_all).transpose().is_ok() && fs::copy(&from, &to).is_ok();
                             if moved {
-                                let _ = fs::remove_file(&from);
+                                unused.push(from);
                             }
                         }
                     } else if to.as_ref() != Some(&from) {
                         // Removed or replaced; a new address may already point at this same file.
-                        let _ = fs::remove_file(&from);
+                        unused.push(from);
                     }
                 }
             }
         }
+        unused
     }
 }
 
@@ -457,6 +473,8 @@ mod tests {
         fs::write(store.file(), "{\"version\": 1, \"games\": [").unwrap();
         assert!(!store.reload_if_edited(), "half-written");
         assert_eq!(store.library().games.len(), 1);
+        assert!(store.update(|_| Ok(())).is_err(), "a save does not write over it");
+        assert_eq!(fs::read_to_string(store.file()).unwrap(), "{\"version\": 1, \"games\": [");
         let mut edited = store.library();
         edited.games[0].flags = vec!["--disable-gpu".into()];
         fs::write(store.file(), model::encode(&edited)).unwrap();
@@ -530,6 +548,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"other");
+        // A save an outside edit fails keeps the file the library still shows.
+        let library_file = store.file().to_path_buf();
+        let failed = store.update(|library| {
+            library.games[0].artwork = None;
+            fs::write(&library_file, fs::read_to_string(&library_file)? + "\n")?;
+            Ok(())
+        });
+        assert!(failed.is_err());
+        assert!(file.exists());
         store
             .update(|library| {
                 library.games[0].artwork = None;

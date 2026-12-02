@@ -51,7 +51,7 @@ pub fn finish_sign_in(core: &Aperto, redirect_url: &str) -> Result<()> {
         .and_then(|url| url.query_pairs().find(|(key, _)| key == "code").map(|(_, code)| code.into_owned()));
     let Some(code) = code else { return Ok(()) };
     let tokens = token(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", GOG_REDIRECT)])?;
-    let name = profile(core, &tokens.access)?;
+    let name = profile(core, core.accounts.generation(StoreSite::Gog), &tokens.access)?;
     {
         let _refreshing = core.stores.gog.refresh.lock().unwrap();
         core.accounts.set_credential(StoreSite::Gog, Some(&tokens.refresh))?;
@@ -65,7 +65,8 @@ pub fn verify(core: &Aperto) -> Result<AccountState> {
     if core.accounts.credential(StoreSite::Gog)?.is_none() {
         return Ok(AccountState::SignedOut);
     }
-    Ok(match access_token(core).and_then(|access| profile(core, &access)) {
+    let generation = core.accounts.generation(StoreSite::Gog);
+    Ok(match access_token(core, generation).and_then(|access| profile(core, generation, &access)) {
         Ok(name) => AccountState::SignedIn { name },
         Err(error) if error.to_string() == SIGNED_OUT => {
             AccountState::Expired { name: known_name(core, StoreSite::Gog) }
@@ -78,14 +79,15 @@ pub fn verify(core: &Aperto) -> Result<AccountState> {
     })
 }
 
-/// A valid access token, refreshing (serialized) when expired.
-pub fn access_token(core: &Aperto) -> Result<String> {
-    access_with(core, &|refresh| token(&[("grant_type", "refresh_token"), ("refresh_token", refresh)]))
+/// A valid access token, refreshing (serialized) when expired. `generation`: the account's when
+/// the request started (see [`crate::accounts::Accounts::expire_since`]).
+pub fn access_token(core: &Aperto, generation: u64) -> Result<String> {
+    access_with(core, generation, &|refresh| token(&[("grant_type", "refresh_token"), ("refresh_token", refresh)]))
 }
 
 /// [`access_token`] with the refresh exchange passed in (tests fake it). The whole check runs
 /// under `refresh`, so a second caller waits and then uses the token the first one got.
-fn access_with(core: &Aperto, exchange: &(dyn Fn(&str) -> Result<Tokens> + Sync)) -> Result<String> {
+fn access_with(core: &Aperto, generation: u64, exchange: &(dyn Fn(&str) -> Result<Tokens> + Sync)) -> Result<String> {
     let session = &core.stores.gog;
     let _refreshing = session.refresh.lock().unwrap();
     let Some(refresh) = core.accounts.credential(StoreSite::Gog)? else {
@@ -100,7 +102,7 @@ fn access_with(core: &Aperto, exchange: &(dyn Fn(&str) -> Result<Tokens> + Sync)
     }
     let tokens = exchange(&refresh).inspect_err(|error| {
         if error.to_string() == SIGNED_OUT {
-            core.accounts.expire(StoreSite::Gog);
+            core.accounts.expire_since(StoreSite::Gog, generation);
         }
     })?;
     core.accounts.set_credential(StoreSite::Gog, Some(&tokens.refresh))?;
@@ -137,7 +139,7 @@ fn token(grant: &[(&str, &str)]) -> Result<Tokens> {
 }
 
 /// An API call with an access token. A refused token marks the account expired.
-fn call(core: &Aperto, access: &str, url: &str) -> Result<Value> {
+fn call(core: &Aperto, generation: u64, access: &str, url: &str) -> Result<Value> {
     let Ok(mut response) =
         net::agent(Duration::from_secs(30)).get(url).header("Authorization", format!("Bearer {access}")).call()
     else {
@@ -145,7 +147,7 @@ fn call(core: &Aperto, access: &str, url: &str) -> Result<Value> {
     };
     if matches!(response.status().as_u16(), 401 | 403) {
         *core.stores.gog.access.lock().unwrap() = None;
-        core.accounts.expire(StoreSite::Gog);
+        core.accounts.expire_since(StoreSite::Gog, generation);
         bail!(SIGNED_OUT);
     }
     if !response.status().is_success() {
@@ -154,8 +156,8 @@ fn call(core: &Aperto, access: &str, url: &str) -> Result<Value> {
     response.body_mut().read_json().ok().context(UNREACHABLE)
 }
 
-fn profile(core: &Aperto, access: &str) -> Result<String> {
-    let user = call(core, access, "https://embed.gog.com/userData.json")?;
+fn profile(core: &Aperto, generation: u64, access: &str) -> Result<String> {
+    let user = call(core, generation, access, "https://embed.gog.com/userData.json")?;
     match user["username"].as_str() {
         Some(name) if !name.is_empty() => Ok(name.to_string()),
         _ => bail!("GOG did not say who is signed in. Try again."),
@@ -163,14 +165,14 @@ fn profile(core: &Aperto, access: &str) -> Result<String> {
 }
 
 /// Games the account owns, in GOG's order (by title). Movies are left out by asking for games.
-pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
+pub fn owned_games(core: &Aperto, generation: u64) -> Result<Vec<OwnedGame>> {
     let mut games = Vec::new();
     let mut pages = 1;
     let mut page = 1;
     while page <= pages && page <= 100 {
-        let access = access_token(core)?;
+        let access = access_token(core, generation)?;
         let url = format!("https://embed.gog.com/account/getFilteredProducts?mediaType=1&sortBy=title&page={page}");
-        let body = call(core, &access, &url)?;
+        let body = call(core, generation, &access, &url)?;
         pages = body["totalPages"].as_u64().unwrap_or(1);
         games.extend(products(&body));
         page += 1;
@@ -287,8 +289,10 @@ pub fn install(
     on_progress: OnProgress,
 ) -> Result<PathBuf> {
     let bottle = core.library().default_bottle.filter(|_| Path::new(WINE).exists());
-    let access = access_token(core)?;
-    let details = call(core, &access, &format!("https://embed.gog.com/account/gameDetails/{}.json", game.id))?;
+    let generation = core.accounts.generation(StoreSite::Gog);
+    let access = access_token(core, generation)?;
+    let details =
+        call(core, generation, &access, &format!("https://embed.gog.com/account/gameDetails/{}.json", game.id))?;
     let (platform, installers) = choose_installer(&details, &game.title, bottle.is_some())?;
     let sizes: Vec<&str> = installers.iter().map(|installer| installer.size.as_str()).collect();
     let total = Some(size_of(&sizes)).filter(|total| *total > 0);
@@ -296,8 +300,9 @@ pub fn install(
     let mut files = Vec::new();
     let mut done = 0;
     for installer in &installers {
-        let (file, bytes) =
-            download_file(core, installer, staging, cancel, &mut |received| progress.report(done + received, total))?;
+        let (file, bytes) = download_file(core, generation, installer, staging, cancel, &mut |received| {
+            progress.report(done + received, total)
+        })?;
         done += bytes;
         files.push(file);
     }
@@ -311,6 +316,7 @@ pub fn install(
 /// Downloads one installer file into `folder`, named as GOG's download server names it.
 fn download_file(
     core: &Aperto,
+    generation: u64,
     installer: &Installer,
     folder: &Path,
     cancel: &Cancel,
@@ -318,7 +324,7 @@ fn download_file(
 ) -> Result<(PathBuf, u64)> {
     let failed = || anyhow!("GOG could not send the installer. Try again.");
     // A fresh token per file: a big installer can outlast one.
-    let access = access_token(core)?;
+    let access = access_token(core, generation)?;
     let mut response = download_request(&format!("https://embed.gog.com{}", installer.manual_url))
         .config()
         .redirect_auth_headers(RedirectAuthHeaders::SameHost)
@@ -444,7 +450,9 @@ mod tests {
             Ok(tokens("access-2", "refresh-2"))
         };
         std::thread::scope(|scope| {
-            let callers: Vec<_> = (0..2).map(|_| scope.spawn(|| access_with(&core, &exchange))).collect();
+            let callers: Vec<_> = (0..2)
+                .map(|_| scope.spawn(|| access_with(&core, core.accounts.generation(StoreSite::Gog), &exchange)))
+                .collect();
             for caller in callers {
                 assert_eq!(caller.join().unwrap().unwrap(), "access-2");
             }
@@ -459,14 +467,25 @@ mod tests {
         let core = Aperto::open(dir.path()).unwrap();
         core.accounts.set_credential(StoreSite::Gog, Some("revoked")).unwrap();
         core.accounts.set(StoreSite::Gog, AccountState::SignedIn { name: "dk".into() });
-        let error = access_with(&core, &|_| bail!(SIGNED_OUT)).unwrap_err();
+        let started = core.accounts.generation(StoreSite::Gog);
+        let error = access_with(&core, started, &|_| bail!(SIGNED_OUT)).unwrap_err();
         assert_eq!(error.to_string(), SIGNED_OUT);
         assert_eq!(core.accounts.state(StoreSite::Gog), AccountState::Expired { name: "dk".into() });
+
+        // A refusal of a request started before another sign-in leaves that account signed in.
+        core.accounts.set(StoreSite::Gog, AccountState::SignedIn { name: "sol".into() });
+        access_with(&core, started, &|_| bail!(SIGNED_OUT)).unwrap_err();
+        assert_eq!(core.accounts.state(StoreSite::Gog), AccountState::SignedIn { name: "sol".into() });
 
         // Signed out meanwhile: the cached token is dropped, not used.
         *core.stores.gog.access.lock().unwrap() = Some(("access".into(), i64::MAX));
         core.accounts.set_credential(StoreSite::Gog, None).unwrap();
-        assert_eq!(access_with(&core, &|_| Ok(tokens("a", "r"))).unwrap_err().to_string(), NOT_SIGNED_IN);
+        assert_eq!(
+            access_with(&core, core.accounts.generation(StoreSite::Gog), &|_| Ok(tokens("a", "r")))
+                .unwrap_err()
+                .to_string(),
+            NOT_SIGNED_IN
+        );
     }
 
     #[test]

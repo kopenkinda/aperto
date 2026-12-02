@@ -117,7 +117,12 @@ impl Accounts {
 
     /// Marks a signed-in account expired (call when the store refuses the credential).
     pub fn expire(&self, store: StoreSite) {
-        let generation = self.generation(store);
+        self.expire_since(store, self.generation(store));
+    }
+
+    /// [`expire`](Self::expire), unless the state changed since `generation`, read when the refused
+    /// request started: then the refusal was for an account that is gone.
+    pub(crate) fn expire_since(&self, store: StoreSite, generation: u64) {
         if let AccountState::SignedIn { name } = self.state(store) {
             self.set_if(store, Some(generation), AccountState::Expired { name });
         }
@@ -367,9 +372,10 @@ pub(crate) fn fallback_name(store: StoreSite) -> String {
     format!("your {store} account")
 }
 
-/// Marks an account refused by its store, and drops the owned list read with it.
-pub(crate) fn refused(core: &Aperto, store: StoreSite) {
-    core.accounts.expire(store);
+/// Marks an account refused by its store (see [`Accounts::expire_since`]), and drops the owned
+/// list read with it.
+pub(crate) fn refused(core: &Aperto, store: StoreSite, generation: u64) {
+    core.accounts.expire_since(store, generation);
     core.stores.forget_owned(store);
 }
 

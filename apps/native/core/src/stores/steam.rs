@@ -69,7 +69,7 @@ pub fn verify(core: &Aperto) -> Result<AccountState> {
     })
 }
 
-pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
+pub fn owned_games(core: &Aperto, generation: u64) -> Result<Vec<OwnedGame>> {
     let user_data = |jar: &mut CookieJar| -> Result<Option<Vec<u64>>> {
         let response = net::session_get(jar, USER_DATA, Duration::from_secs(30)).context(UNREACHABLE)?;
         if matches!(response.status, 401 | 403) {
@@ -93,7 +93,7 @@ pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
         Ok(Some(user_data(jar)?.unwrap_or_default()))
     })?;
     let Some(ids) = ids else {
-        accounts::refused(core, StoreSite::Steam);
+        accounts::refused(core, StoreSite::Steam, generation);
         bail!("Steam signed Aperto out. Sign in again in Settings.");
     };
     let adult = core.library().adult_content == Some(true);

@@ -290,7 +290,8 @@ pub fn restore_game(core: &Aperto, id: &str) -> Result<()> {
 pub fn forget_game(core: &Aperto, id: &str) -> Result<()> {
     let _lock = core.lock(id)?;
     if core.store.read(|library| library.game(id).is_some_and(|game| game.removed)) {
-        forget(core, |game| game.id == id)?;
+        // Checked again when written: an import may have brought it back meanwhile.
+        forget(core, |game| game.id == id && game.removed)?;
     }
     Ok(())
 }

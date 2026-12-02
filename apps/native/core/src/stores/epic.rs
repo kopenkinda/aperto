@@ -117,7 +117,7 @@ pub fn sign_out(core: &Aperto) -> Result<()> {
     remove_user(core)
 }
 
-pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
+pub fn owned_games(core: &Aperto, generation: u64) -> Result<Vec<OwnedGame>> {
     let binary = legendary(core)?;
     let list = |platform| run(core, &binary, &["list", "--json", "--platform", platform]);
     let (mac, windows) = std::thread::scope(|scope| {
@@ -128,7 +128,7 @@ pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
     let (mac, windows) = (mac?, windows?);
     for output in [&mac, &windows] {
         if !output.status.success() {
-            refused_or(core, format!("Legendary could not list your Epic games: {}", last_line(output)))?;
+            refused_or(core, generation, format!("Legendary could not list your Epic games: {}", last_line(output)))?;
         }
     }
     owned_in(&mac.stdout, &windows.stdout).context("Legendary could not list your Epic games.")
@@ -191,6 +191,7 @@ pub fn install(
     cancel: &Cancel,
     on_progress: OnProgress,
 ) -> Result<PathBuf> {
+    let generation = core.accounts.generation(StoreSite::Epic);
     let title = &game.title;
     let mac = game.platforms.contains(&Platform::Mac);
     if !mac
@@ -258,7 +259,7 @@ pub fn install(
     cancel.check()?;
     if !status.success() {
         let line = output.trim().lines().last().unwrap_or_default().to_string();
-        refused_or(core, format!("Legendary could not install {title}: {line}"))?;
+        refused_or(core, generation, format!("Legendary could not install {title}: {line}"))?;
     }
     let installed = fs::read_dir(staging)?.flatten().next();
     let Some(installed) = installed else { bail!("Legendary installed nothing for {title}.") };
@@ -280,10 +281,10 @@ pub fn record_move(core: &Aperto, app_name: &str, games_folder: &Path) {
 }
 
 /// A failed Legendary command: "signed out" when Legendary dropped the sign-in Epic refused,
-/// else `message`.
-fn refused_or(core: &Aperto, message: String) -> Result<()> {
+/// else `message`. `generation`: the account's when the command started.
+fn refused_or(core: &Aperto, generation: u64, message: String) -> Result<()> {
     if !user_file(core).exists() {
-        accounts::refused(core, StoreSite::Epic);
+        accounts::refused(core, StoreSite::Epic, generation);
         bail!("Epic signed Aperto out. Sign in again in Settings.");
     }
     bail!(message)
@@ -377,7 +378,7 @@ else
   echo '[{"app_name":"Fir","app_title":"Firewatch"},{"app_name":"Sal","app_title":"Salt and Sanctuary"}]'
 fi"#,
         );
-        let games = owned_games(&core).unwrap();
+        let games = owned_games(&core, 0).unwrap();
         let summary: Vec<_> = games
             .iter()
             .map(|game| (game.id.as_str(), game.platforms.clone(), game.cover.as_deref(), game.author.as_str()))

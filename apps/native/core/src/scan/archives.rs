@@ -191,9 +191,10 @@ pub fn clean_temporary(core: &Aperto) {
     let Some(folder) = core.store.read(|library| library.games_folder.clone()) else { return };
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if (name.starts_with(".aperto-unarchive-") || name.starts_with(".aperto-download-"))
-            && let Err(error) = fs::remove_dir_all(entry.path())
-        {
+        let ours = [".aperto-unarchive-", ".aperto-download-"]
+            .iter()
+            .any(|prefix| name.strip_prefix(prefix).is_some_and(|rest| uuid::Uuid::try_parse(rest).is_ok()));
+        if ours && let Err(error) = fs::remove_dir_all(entry.path()) {
             log::warn!("Could not remove {}: {error}", entry.path().display());
         }
     }

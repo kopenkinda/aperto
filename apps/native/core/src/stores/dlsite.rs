@@ -84,12 +84,12 @@ pub fn purchased_works(json: &str) -> Vec<String> {
 
 /// The games among the account's purchases, with titles, makers, and covers from DLsite's public
 /// product API, eight at a time, sorted by title.
-pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
+pub fn owned_games(core: &Aperto, generation: u64) -> Result<Vec<OwnedGame>> {
     let purchases = session(core, |jar| {
         let (mut response, _) =
             session_get(jar, PURCHASES, Some(Duration::from_secs(30))).map_err(|_| anyhow!(UNREACHABLE))?;
         if matches!(response.status().as_u16(), 401 | 403) {
-            core.accounts.expire(StoreSite::Dlsite);
+            core.accounts.expire_since(StoreSite::Dlsite, generation);
             bail!(SIGNED_OUT);
         }
         if !response.status().is_success() {
@@ -168,6 +168,7 @@ pub fn download(
     cancel: &Cancel,
     on_progress: OnProgress,
 ) -> Result<Vec<PathBuf>> {
+    let generation = core.accounts.generation(StoreSite::Dlsite);
     session(core, |jar| {
         let work = &game.id;
         let base = format!("https://www.dlsite.com/{}/download", floor(work));
@@ -176,7 +177,7 @@ pub fn download(
         let (mut first, url) =
             session_get(jar, &format!("{base}/=/product_id/{work}.html"), None).map_err(|_| refused())?;
         if matches!(first.status().as_u16(), 401 | 403) {
-            core.accounts.expire(StoreSite::Dlsite);
+            core.accounts.expire_since(StoreSite::Dlsite, generation);
         }
         if !first.status().is_success() {
             return Err(refused());
