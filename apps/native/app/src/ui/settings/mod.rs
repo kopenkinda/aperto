@@ -6,11 +6,11 @@ mod runtimes;
 pub(crate) mod widgets;
 
 use self::accounts::AccountRow;
+use self::widgets::Button;
 use self::widgets::{TaskState, count, field, hint};
 use super::common::{self, Choice, Groups, Picker};
 use super::tag_manager::TagManager;
 use crate::state::AppState;
-use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::launch::components::Component;
 use aperto_core::launch::nwjs::Release;
@@ -23,7 +23,12 @@ use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Core's `updates::STALE_MS`, which it keeps private: an update check older than this is due.
+const UPDATES_STALE_MS: i64 = 12 * 3_600_000;
 
 /// Settings pages in nav order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,27 +88,37 @@ struct Memory {
 impl Global for Memory {}
 
 /// Opens Settings over `window` (the main window) on `page`, else on the last page shown. When
-/// it is already open, only switches the page.
+/// it is already open, only switches the page; over another dialog (Add games, a game's links)
+/// it does not open, since it would stack on top of it.
 pub fn open(page: Option<Page>, window: &mut Window, cx: &mut App) {
-    let open = cx.default_global::<Memory>().open.as_ref().and_then(WeakEntity::upgrade);
-    // A Settings entity outlives its dialog's exit transition; with no dialog left it is closed.
-    if let Some(settings) = open.filter(|_| window.has_active_dialog(cx)) {
-        if let Some(page) = page {
+    if window.has_active_dialog(cx) {
+        // A Settings entity outlives its dialog's exit transition, so only an open dialog counts.
+        let open = cx.default_global::<Memory>().open.as_ref().and_then(WeakEntity::upgrade);
+        if let (Some(settings), Some(page)) = (open, page) {
             settings.update(cx, |settings, cx| settings.set_page(page, cx));
         }
         return;
     }
-    let page = page.unwrap_or_else(|| {
-        let saved = AppState::global(cx)
-            .read(cx)
-            .core
-            .as_ref()
-            .and_then(|core| crate::prefs::load(&core.data_dir).settings_page);
-        Page::ALL.into_iter().find(|page| Some(page.key()) == saved.as_deref()).unwrap_or_default()
-    });
-    let settings = cx.new(|cx| Settings::new(Some(page), window, cx));
+    let core = AppState::global(cx).read(cx).core.clone();
+    let page = match (page, &core) {
+        // A page asked for (Runtimes from a game page) is the last page used too.
+        (Some(page), Some(core)) => {
+            crate::prefs::update(&core.data_dir, |prefs| prefs.settings_page = Some(page.key().into()));
+            page
+        }
+        (Some(page), None) => page,
+        (None, core) => {
+            let saved = core.as_ref().and_then(|core| crate::prefs::load(&core.data_dir).settings_page);
+            Page::ALL.into_iter().find(|page| Some(page.key()) == saved.as_deref()).unwrap_or_default()
+        }
+    };
+    let settings = cx.new(|cx| Settings::new(page, window, cx));
     cx.default_global::<Memory>().open = Some(settings.downgrade());
+    let focus = settings.read(cx).focus.clone();
     window.open_dialog(cx, move |dialog, window, cx| widgets::shell_dialog(dialog, window, cx).child(settings.clone()));
+    // Settings itself takes focus, as Electron's dialog does, rather than its first control,
+    // which would show its focus ring (the Scan now button on Library).
+    focus.focus(window, cx);
 }
 
 /// One hook's textarea; `text` mirrors it so closing Settings can save without an App.
@@ -128,18 +143,24 @@ pub struct Settings {
     loading_releases: bool,
     /// "Check now" is running.
     checking: bool,
-    /// The last "Check now" failed, so the status must not claim everything is up to date.
-    check_failed: bool,
+    /// The last "Check now" failed while the check stamp was this, so until a later check
+    /// succeeds and moves the stamp, the status must not claim everything is up to date.
+    check_failed: Option<Option<String>>,
+    /// Removed games' artwork files by address. They are not in the snapshot's library, so the
+    /// store finds them; read once per change, not on every frame.
+    removed_images: HashMap<String, PathBuf>,
     place: Picker,
     terminal: Picker,
     hooks: Vec<Hook>,
     tags: Entity<TagManager>,
     accounts: Vec<Entity<AccountRow>>,
+    /// Held while no control has focus, so Escape and Tab still reach the dialog.
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Settings {
-    pub fn new(page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         let core = state.read(cx).core.clone();
         let task = cx.new(|_| TaskState::default());
@@ -195,10 +216,10 @@ impl Settings {
         }
         let accounts =
             StoreSite::ALL.into_iter().map(|store| cx.new(|cx| AccountRow::new(store, true, window, cx))).collect();
-        let tags = cx.new(|cx| TagManager::new(task.clone(), window, cx));
+        let tags = cx.new(|cx| TagManager::new(window, cx));
         let mut this = Self {
             state,
-            page: page.unwrap_or_default(),
+            page,
             core,
             task,
             components: None,
@@ -206,12 +227,14 @@ impl Settings {
             release,
             loading_releases: false,
             checking: false,
-            check_failed: false,
+            check_failed: None,
+            removed_images: HashMap::new(),
             place,
             terminal,
             hooks,
             tags,
             accounts,
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
@@ -269,6 +292,15 @@ impl Settings {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot = self.state.read(cx).snapshot.clone();
         let library = &snapshot.library;
+        self.removed_images = snapshot
+            .removed_games
+            .iter()
+            .filter_map(|game| {
+                let address = game.artwork.clone()?;
+                let path = self.core.as_ref()?.store.image_path(&address)?;
+                Some((address, path))
+            })
+            .collect();
 
         // Windows place: "Nowhere chosen", the bottles, the wrappers.
         let current = model::runs_in(None, library);
@@ -351,28 +383,25 @@ impl Settings {
         .detach();
     }
 
+    /// A check takes minutes, so only its own button waits; the rest of Settings stays usable.
     fn check_updates(&mut self, cx: &mut Context<Self>) {
         self.checking = true;
-        self.check_failed = false;
+        self.check_failed = None;
         let this = cx.entity().downgrade();
         let job = self
             .state
             .update(cx, |state, cx| state.command(cx, |core| aperto_core::meta::updates::check_updates(core)));
-        self.task.update(cx, |task, cx| {
-            task.busy = true;
-            task.error = None;
-            cx.notify();
-        });
         cx.spawn(async move |_, cx| {
             let result = job.await;
             this.update(cx, |this, cx| {
                 this.checking = false;
-                this.check_failed = result.is_err();
-                this.task.update(cx, |task, cx| {
-                    task.busy = false;
-                    task.error = result.err().and_then(|error| widgets::shown_error(&error));
-                    cx.notify();
-                });
+                if let Err(error) = result {
+                    this.check_failed = Some(this.state.read(cx).snapshot.library.updates_checked_at.clone());
+                    this.task.update(cx, |task, cx| {
+                        task.error = widgets::shown_error(&error);
+                        cx.notify();
+                    });
+                }
                 cx.notify();
             })
             .ok();
@@ -383,7 +412,7 @@ impl Settings {
     fn library_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let busy = self.task.read(cx).busy;
-        let snapshot = self.state.read(cx).snapshot.clone();
+        let snapshot = &self.state.read(cx).snapshot;
         let library = &snapshot.library;
         let mut sections = Vec::new();
 
@@ -397,7 +426,7 @@ impl Settings {
                 .gap_1()
                 .rounded(px(10.))
                 .border_1()
-                .border_color(theme.input)
+                .border_color(theme.border)
                 .bg(theme.input.opacity(0.3))
                 .py(px(2.))
                 .pr(px(2.))
@@ -461,12 +490,12 @@ impl Settings {
         ));
 
         if !snapshot.removed_games.is_empty() {
-            let mut removed = snapshot.removed_games.clone();
+            let mut removed: Vec<_> = snapshot.removed_games.iter().collect();
             removed.sort_by(|a, b| model::compare_text(&a.name, &b.name));
             let rows = removed.into_iter().enumerate().map(|(index, game)| {
                 let thumbnail = game.artwork.as_deref().and_then(|address| {
-                    let path = self.core.as_ref()?.store.image_path(address)?;
-                    Some(img(crate::ui::common::thumbnail(&path, address, 48)).size_full().into_any_element())
+                    let path = self.removed_images.get(address)?;
+                    Some(img(crate::ui::common::thumbnail(path, address, 48)).size_full().into_any_element())
                 });
                 let (restore_id, forget_id) = (game.id.clone(), game.id.clone());
                 div()
@@ -542,22 +571,25 @@ impl Settings {
             let checking = self.checking || snapshot.checking_updates.is_some();
             let linked = library.games.iter().filter(|game| game.update.is_some()).count();
             let outdated = library.games.iter().filter(|game| model::update_available(game)).count();
-            // Startup and focus check again once the stamp is 12 hours old (`check_updates_if_stale`)
-            // and only stamp a success, so an old stamp means the last background check failed.
+            // Core checks again once the stamp is `UPDATES_STALE_MS` old and stamps only a success,
+            // so an old stamp may mean a background check failed, or only that none ran yet.
             let stale = library
                 .updates_checked_at
                 .as_deref()
                 .and_then(model::parse_iso)
-                .is_none_or(|at| model::now_ms() - at >= 12 * 3_600_000);
+                .is_none_or(|at| model::now_ms() - at >= UPDATES_STALE_MS);
+            let failed = self.check_failed.as_ref() == Some(&library.updates_checked_at);
             let status = if let Some((checked, total)) = snapshot.checking_updates {
                 format!("Checking {} of {total}…", checked + 1)
             } else if linked == 0 {
                 "No game has been found on F95zone yet.".into()
             } else if outdated > 0 {
                 format!("{} available", count(outdated, "update", "updates"))
-            } else if self.check_failed || stale {
+            } else if failed {
                 // Owner decision: never claim "up to date" after a failed check.
                 "Could not check F95zone. Try again later.".into()
+            } else if stale {
+                "No updates when last checked.".into()
             } else {
                 "Everything is up to date.".into()
             };
@@ -596,31 +628,25 @@ impl Settings {
     }
 
     fn links_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let library = self.state.read(cx).snapshot.library.clone();
-        let shown = model::shown_sites(&library);
+        let library = &self.state.read(cx).snapshot.library;
+        let shown = model::shown_sites(library);
         let saved = library.link_sites.clone().unwrap_or_else(|| vec![Site::Steam]);
-        let sites = model::available_sites(&library).into_iter().map(|site| {
+        let sites = model::available_sites(library).into_iter().map(|site| {
             let saved = saved.clone();
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Checkbox::new(("link-site", site as usize))
-                        .checked(shown.contains(&site))
-                        .accessibility_label(site.label())
-                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                            // The saved choice, so hidden adult sites keep theirs.
-                            let sites: Vec<Site> = if *on {
-                                saved.iter().copied().chain([site]).collect()
-                            } else {
-                                saved.iter().copied().filter(|item| *item != site).collect()
-                            };
-                            widgets::run(&this.task, cx, move |core| settings::set_link_sites(core, &sites), |_, _| {});
-                        })),
-                )
-                .child(common::site_logo(site.as_str(), true))
-                .child(site.label())
+            labeled(
+                Checkbox::new(("link-site", site as usize)).checked(shown.contains(&site)),
+                common::site_logo(site.as_str(), true),
+                site.label(),
+            )
+            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                // The saved choice, so hidden adult sites keep theirs.
+                let sites: Vec<Site> = if *on {
+                    saved.iter().copied().chain([site]).collect()
+                } else {
+                    saved.iter().copied().filter(|item| *item != site).collect()
+                };
+                widgets::run(&this.task, cx, move |core| settings::set_link_sites(core, &sites), |_, _| {});
+            }))
         });
         let adult = library.adult();
         let links = common::section(
@@ -685,7 +711,7 @@ impl Settings {
     }
 
     fn apps_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let snapshot = self.state.read(cx).snapshot.clone();
+        let snapshot = &self.state.read(cx).snapshot;
         let missing = snapshot.bottles.is_none() && snapshot.wrappers.is_empty();
         let windows_hint = if missing {
             let text = "Windows games run through CrossOver in /Applications or a Sikarugir wrapper in ~/Applications/Sikarugir. Install Sikarugir Creator with brew install --cask Sikarugir-App/sikarugir/sikarugir and make a wrapper with it; sikarugir.com is not the project's site.";
@@ -707,30 +733,19 @@ impl Settings {
             div().min_h(px(32.)).flex().flex_wrap().items_center().gap_4().children(
                 snapshot.agents.iter().enumerate().map(|(index, agent)| {
                     let (id, hidden) = (agent.id.clone(), hidden.clone());
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Checkbox::new(("agent", index))
-                                .checked(!hidden.contains(&agent.id))
-                                .accessibility_label(agent.name.clone())
-                                .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                    let agents: Vec<String> = if *on {
-                                        hidden.iter().filter(|item| **item != id).cloned().collect()
-                                    } else {
-                                        hidden.iter().cloned().chain([id.clone()]).collect()
-                                    };
-                                    widgets::run(
-                                        &this.task,
-                                        cx,
-                                        move |core| settings::set_hidden_agents(core, &agents),
-                                        |_, _| {},
-                                    );
-                                })),
-                        )
-                        .child(common::agent_logo(&agent.id, 16.))
-                        .child(agent.name.clone())
+                    labeled(
+                        Checkbox::new(("agent", index)).checked(!hidden.contains(&agent.id)),
+                        common::agent_logo(&agent.id, 16.),
+                        agent.name.clone(),
+                    )
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        let agents: Vec<String> = if *on {
+                            hidden.iter().filter(|item| **item != id).cloned().collect()
+                        } else {
+                            hidden.iter().cloned().chain([id.clone()]).collect()
+                        };
+                        widgets::run(&this.task, cx, move |core| settings::set_hidden_agents(core, &agents), |_, _| {});
+                    }))
                 }),
             )
         });
@@ -744,14 +759,14 @@ impl Settings {
             vec![
                 field(
                     "Windows games",
-                    Select::new(&self.place.select).id("windows-place").w_full().disabled(missing),
+                    picker(&self.place, cx).id("windows-place").disabled(missing),
                     Some(windows_hint),
                     cx,
                 ),
                 field("Coding agents", div().children(agents), Some(hint(agents_hint)), cx),
                 field(
                     "Terminal",
-                    Select::new(&self.terminal.select).id("terminal").w_full(),
+                    picker(&self.terminal, cx).id("terminal"),
                     Some(hint(
                         "Opens a game's folder from its page. Automatic prefers Ghostty, iTerm, or Warp over Terminal.",
                     )),
@@ -806,7 +821,24 @@ impl Settings {
     }
 }
 
-/// Replaces a select's items when they changed and moves it to `value`.
+/// A full-width select whose first choice ("Nowhere chosen", "Automatic") is muted like a
+/// placeholder, as Electron shows its null value. Padded as Electron's trigger (`pl-2.5 pr-2`).
+fn picker(picker: &Picker, cx: &App) -> Select<Groups> {
+    let empty = picker.select.read(cx).selected_value().is_none_or(String::is_empty);
+    Select::new(&picker.select)
+        .w_full()
+        .pl(px(10.))
+        .pr_2()
+        .when(empty, |select| select.text_color(cx.theme().muted_foreground))
+}
+
+/// A checkbox labeled with a logo and a name, all of it clickable, as Electron's label rows are.
+/// The label is 20px high so the box lines up with the name.
+fn labeled(checkbox: Checkbox, logo: impl IntoElement, name: impl Into<SharedString>) -> Checkbox {
+    let name = name.into();
+    checkbox.accessibility_label(name.clone()).child(div().h_5().flex().items_center().gap_2().child(logo).child(name))
+}
+
 impl Drop for Settings {
     /// Closing Settings may skip the blur that saves a hook (Electron SUSPECT): save it here.
     fn drop(&mut self) {
@@ -868,6 +900,6 @@ impl Render for Settings {
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(self.page.title()))
             .children(widgets::error_alert("settings-error", &error, cx))
             .children(body);
-        widgets::nav_shell("Settings", nav, pane.into_any_element(), cx).id("settings")
+        widgets::nav_shell("Settings", nav, pane.into_any_element(), cx).id("settings").track_focus(&self.focus)
     }
 }
