@@ -2,11 +2,12 @@
 //!
 //! gpui-kit theme JSON takes `#rrggbb[aa]` (not oklch), so the CSS tokens are converted here.
 //! Unknown keys are silently ignored: check names against gpui-component's `theme/schema.rs`.
-//! TODO(ui-main): bundle the static Geist TTFs and set `font_family` (cookbook §2.1).
+//! Font: the static Geist TTFs (Electron bundles Geist Variable; GPUI takes TTF/OTF only).
 
 use aperto_core::model::TagColor;
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::*;
+use std::borrow::Cow;
 
 const APERTO_THEME: &str = r##"{
   "name": "Aperto",
@@ -74,7 +75,45 @@ pub fn init(cx: &mut App) {
     let dark = ThemeRegistry::global(cx).themes()["Aperto Dark"].clone();
     Theme::update(cx, |theme| theme.dark_theme = dark);
     Theme::change(ThemeMode::Dark, None, cx);
-    Theme::update(cx, |theme| theme.font_size = px(14.));
+    let fonts = [
+        include_bytes!("../assets/fonts/Geist-Regular.ttf").as_slice(),
+        include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+        include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+    ];
+    let loaded = cx.text_system().add_fonts(fonts.into_iter().map(Cow::Borrowed).collect());
+    if let Err(error) = &loaded {
+        log::warn!("Could not load Geist: {error:#}");
+    }
+    Theme::update(cx, |theme| {
+        theme.font_size = px(14.);
+        theme.mono_font_family = MONO.into();
+        if loaded.is_ok() {
+            theme.font_family = "Geist".into();
+        }
+    });
+}
+
+/// Tailwind's `font-mono` on a Mac.
+pub const MONO: &str = "Menlo";
+
+/// CSS tokens the kit theme has no slot for (dark values).
+pub mod tokens {
+    use gpui_kit::{Hsla, rgb, rgba};
+
+    /// `--card`: settings cards, the action bar (at 40%).
+    pub fn card() -> Hsla {
+        rgb(0x171717).into()
+    }
+
+    /// `--destructive` as text and fills (the kit's `danger` is the 20% button tint).
+    pub fn destructive() -> Hsla {
+        rgb(0xff6467).into()
+    }
+
+    /// `--input`: white at 15%, the outline control border.
+    pub fn input() -> Hsla {
+        rgba(0xffffff26).into()
+    }
 }
 
 /// Window background before the first paint.
