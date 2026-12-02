@@ -230,14 +230,27 @@ impl Store {
 
     /// Applies `change` to a copy of the library and writes it. Writes are serialized; an error
     /// from `change` writes nothing. Do not call other store methods inside `change`.
+    ///
+    /// An outside edit the watcher has not taken up yet is taken up first, so this write keeps it;
+    /// one that lands while `change` runs fails the write rather than being overwritten.
     pub fn update<T>(&self, change: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
         let mut inner = self.lock();
+        let on_disk = fs::read_to_string(&self.file).ok();
+        if let Some(text) = &on_disk {
+            adopt(&mut inner, text);
+        }
         let mut next = inner.library.clone();
         let value = change(&mut next)?;
         self.store_images(&inner.library, &mut next);
         atomic_write(&self.previous_file(), model::encode_compact(&inner.library).as_bytes(), 0o600, None)?;
         let text = model::encode(&next);
-        atomic_write(&self.file, text.as_bytes(), 0o600, None)?;
+        let unchanged = || {
+            if fs::read_to_string(&self.file).ok() != on_disk {
+                bail!("library.json was changed outside Aperto while saving. Try again.");
+            }
+            Ok(())
+        };
+        atomic_write(&self.file, text.as_bytes(), 0o600, Some(&unchanged))?;
         inner.written = Some(text);
         inner.library = next;
         inner.revision += 1;
@@ -256,13 +269,9 @@ impl Store {
     pub fn reload_if_edited(&self) -> bool {
         let mut inner = self.lock();
         let Ok(text) = fs::read_to_string(&self.file) else { return false };
-        if inner.written.as_deref() == Some(text.as_str()) {
+        if !adopt(&mut inner, &text) {
             return false;
         }
-        let Ok(library) = model::decode(&text) else { return false };
-        inner.library = library;
-        inner.written = Some(text);
-        inner.revision += 1;
         drop(inner);
         self.notifier.changed();
         true
@@ -346,6 +355,19 @@ impl Store {
             }
         }
     }
+}
+
+/// Takes up `text` read from library.json unless Aperto wrote it or it does not decode
+/// (half-written). True when taken up.
+fn adopt(inner: &mut Inner, text: &str) -> bool {
+    if inner.written.as_deref() == Some(text) {
+        return false;
+    }
+    let Ok(library) = model::decode(text) else { return false };
+    inner.library = library;
+    inner.written = Some(text.to_string());
+    inner.revision += 1;
+    true
 }
 
 /// Keeps library.json watched while alive.
@@ -440,6 +462,20 @@ mod tests {
         fs::write(store.file(), model::encode(&edited)).unwrap();
         assert!(store.reload_if_edited());
         assert_eq!(store.library().games[0].flags, ["--disable-gpu"]);
+        // A write before the watcher fires keeps the edit, in both files.
+        edited.games[0].flags = vec!["--in-process-gpu".into()];
+        fs::write(store.file(), model::encode(&edited)).unwrap();
+        store
+            .update(|library| {
+                library.games[0].tags = vec!["rpg".into()];
+                Ok(())
+            })
+            .unwrap();
+        let saved = model::decode(&fs::read_to_string(store.file()).unwrap()).unwrap();
+        assert_eq!(saved.games[0].flags, ["--in-process-gpu"]);
+        assert_eq!(saved.games[0].tags, ["rpg"]);
+        let previous = model::decode(&fs::read_to_string(store.previous_file()).unwrap()).unwrap();
+        assert_eq!(previous.games[0].flags, ["--in-process-gpu"]);
     }
 
     #[test]
