@@ -198,9 +198,12 @@ fn discover(
     options: ScanOptions,
     installed: fn() -> Vec<Candidate>,
 ) -> Result<ScanReport> {
-    let (mut found, problems) = folder.map(find_games).transpose()?.unwrap_or_default();
+    let (walked, problems) = folder.map(find_games).transpose()?.unwrap_or_default();
     // Apps and Steam installs, on the Mac and in CrossOver bottles, wherever the games folder is.
-    found.extend(installed());
+    // They come first, so a Steam library inside the games folder keeps its games' Steam links.
+    let mut found = installed();
+    let mut roots: HashSet<PathBuf> = found.iter().map(|candidate| candidate.root.clone()).collect();
+    found.extend(walked.into_iter().filter(|candidate| roots.insert(candidate.root.clone())));
     let scan_root = folder.map(|folder| text(&fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())));
     let library = core.library();
     let mut known = HashMap::new();
@@ -633,6 +636,30 @@ pub(crate) mod tests {
         library::remove(&core, &id, false, false).unwrap();
         assert_eq!(scan(&core, &shelf).added, Vec::<String>::new());
         assert_eq!(names(&core), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_steam_library_inside_the_games_folder_keeps_its_games_linked_to_steam() {
+        static APP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        fn steam() -> Vec<Candidate> {
+            let game = mac::inspect_mac(APP.get().unwrap()).unwrap();
+            vec![Candidate { name: "Deep".into(), steam_app_id: Some("20".into()), ..game }]
+        }
+        let (_dir, core, base) = open();
+        let shelf = base.join("shelf");
+        let app = shelf.join("SteamLibrary/steamapps/common/Deep/Deep.app");
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join("Contents/MacOS/Deep"), "").unwrap();
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Deep</string></dict></plist>"#;
+        fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+        APP.set(app).unwrap();
+        scan_with(&core, Some(&shelf), ScanOptions::default(), steam).unwrap();
+        let games = core.library().games;
+        assert_eq!(games.len(), 1);
+        assert_eq!(
+            games[0].links.as_ref().and_then(|links| links.steam.as_ref()).map(|link| link.id.as_str()),
+            Some("20")
+        );
     }
 
     #[test]

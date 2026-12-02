@@ -250,12 +250,13 @@ impl GamePage {
         let theme = cx.theme();
         let library = &self.state.read(cx).snapshot.library;
         let tags = &game.tags;
+        // Chips are text + 16px padding + 2px border (+14px for a color dot).
         let width = |tag: &str| {
             let dot = if library.tag_color(tag).is_some() { px(14.) } else { px(0.) };
-            common::text_width(tag, px(12.), FontWeight::NORMAL, window, cx) + px(16.) + dot
+            common::text_width(tag, px(12.), FontWeight::NORMAL, window, cx) + px(18.) + dot
         };
         let available = self.tag_line_width.get();
-        let more = common::text_width(&format!("+{}", tags.len()), px(12.), FontWeight::NORMAL, window, cx) + px(16.);
+        let more = common::text_width(&format!("+{}", tags.len()), px(12.), FontWeight::NORMAL, window, cx) + px(18.);
         let mut used = px(0.);
         let mut shown = 0;
         for (index, tag) in tags.iter().enumerate() {

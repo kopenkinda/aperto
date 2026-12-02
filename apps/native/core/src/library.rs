@@ -167,32 +167,33 @@ pub fn set_tags(core: &Aperto, id: &str, tags: &[String]) -> Result<()> {
     })
 }
 
-/// Removes a game. `trash_folder`: uninstall through Steam for Steam installs, else move its
-/// folder (and NW.js browser data) to the Trash, then forget it. Otherwise mark it removed,
-/// deleting its browser data first when `delete_data`.
+/// Removes a game. `trash_folder`: uninstall through Steam for Steam installs (the scan forgets
+/// the game once its folder is gone), else move its folder (and NW.js browser data) to the Trash
+/// and forget it. Otherwise mark it removed, deleting its browser data first when `delete_data`.
 pub fn remove(core: &Aperto, id: &str, delete_data: bool, trash_folder: bool) -> Result<()> {
     let _lock = core.lock(id)?;
     let game = core.game(id)?;
     core.idle(id)?;
     // Checked again here, since the library may have changed since the dialog asked.
     if trash_folder {
+        // Steam asks before it uninstalls, and the user may decline; the scan forgets the game,
+        // with Aperto's data for it, once Steam has actually deleted its folder.
         if model::steam_app(&game).is_some() {
-            crate::windows::crossover::steam_uninstall(core, &game)?;
-        } else {
-            let folder = trash_target(core, &game)?;
-            // NSFileManager, as Electron's shell.trashItem: the default asks Finder through
-            // AppleScript, which needs the "control Finder" permission.
-            use trash::macos::{DeleteMethod, TrashContextExtMacos as _};
-            let mut trash = trash::TrashContext::default();
-            trash.set_delete_method(DeleteMethod::NsFileManager);
-            // Browser data can hold saves, so it goes to the Trash too, where it can be put back.
-            // It goes first, so a failure never leaves a listed game whose folder is already gone.
-            let browser_data = owned_path(&core.data_dir, "browser-data", id)?;
-            if browser_data.exists() {
-                trash.delete(&browser_data).context("The game's browser data could not be moved to the Trash.")?;
-            }
-            trash.delete(&folder).context("The game's folder could not be moved to the Trash.")?;
+            return crate::windows::crossover::steam_uninstall(core, &game);
         }
+        let folder = trash_target(core, &game)?;
+        // NSFileManager, as Electron's shell.trashItem: the default asks Finder through
+        // AppleScript, which needs the "control Finder" permission.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos as _};
+        let mut trash = trash::TrashContext::default();
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+        // Browser data can hold saves, so it goes to the Trash too, where it can be put back.
+        // It goes first, so a failure never leaves a listed game whose folder is already gone.
+        let browser_data = owned_path(&core.data_dir, "browser-data", id)?;
+        if browser_data.exists() {
+            trash.delete(&browser_data).context("The game's browser data could not be moved to the Trash.")?;
+        }
+        trash.delete(&folder).context("The game's folder could not be moved to the Trash.")?;
         // Forgotten, so the game downloaded again is added as new rather than hidden as removed.
         return forget(core, &[id.to_string()]);
     }

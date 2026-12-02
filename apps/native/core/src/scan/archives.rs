@@ -162,6 +162,14 @@ fn unarchive_locked(
         // A copy of a game already in the library (extracted by hand): that game records the
         // archive instead, and the copy goes, so unarchiving again does not pile up copies.
         copied = true;
+        // One archive per game: an archive it already records stays hidden, and this one is
+        // reported so the user can delete it.
+        if let Some(recorded) = original.source_archive.as_deref().filter(|recorded| Path::new(recorded).is_file())
+            && recorded != archive_text
+        {
+            let recorded = Path::new(recorded).file_name().unwrap_or_default().to_string_lossy();
+            bail!("{name} holds the same game as {recorded}, which is already in your library.")
+        }
         original.source_archive = Some(archive_text.to_string());
         Ok(PathBuf::from(&original.folder))
     });

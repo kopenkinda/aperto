@@ -5,7 +5,7 @@ use super::{OwnedGame, dlsite, epic, gog, itch, steam};
 use crate::Aperto;
 use crate::error::{Cancelled, Result, anyhow, bail};
 use crate::meta::artwork::{self, ArtworkSource};
-use crate::model::{Slot, StoreSite, allowed_tags};
+use crate::model::{Kind, Slot, StoreSite, allowed_tags};
 use crate::task::{Cancel, OnProgress, Progress};
 use std::ffi::OsStr;
 use std::fs;
@@ -182,8 +182,18 @@ fn fetch(
     if found.is_empty()
         && let Some(copy) = copy
     {
+        let original = core.store.read(|library| library.game(&copy.id).map(|item| (item.kind(), item.removed)));
+        let removed = original.is_some_and(|(_, removed)| removed);
+        // Only NW.js and Mac fingerprints hash game data; for the other kinds a newer release can
+        // look like a copy, so it is kept and reported rather than deleted (as unarchiving does).
+        if !matches!(original, Some((Kind::Nwjs | Kind::Mac, _))) {
+            let _ = Command::new("/usr/bin/open").arg("-R").arg(&destination).status();
+            let state =
+                if removed { "which you removed from your library" } else { "which is already in your library" };
+            bail!("{} downloaded to {}, but it looks like {}, {state}.", game.title, destination.display(), copy.of);
+        }
         let _ = fs::remove_dir_all(&destination);
-        if core.store.read(|library| library.game(&copy.id).is_some_and(|item| item.removed)) {
+        if removed {
             crate::library::restore_game(core, &copy.id)?;
         }
         found.push(copy.id.clone());

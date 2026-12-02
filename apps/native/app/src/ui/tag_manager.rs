@@ -160,6 +160,8 @@ impl TagManager {
                 .anchor(Anchor::TopRight)
                 .w(px(240.))
                 .open(open)
+                // Opening focuses the Tag name field, so typing a name and Return renames.
+                .track_focus(&self.rename.read(cx).focus_handle(cx))
                 .on_open_change({
                     let (tag, weak) = (tag.clone(), weak.clone());
                     move |open, window, cx| {

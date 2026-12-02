@@ -9,7 +9,7 @@ use super::{OwnedGame, Platform};
 use crate::Aperto;
 use crate::accounts::{self, AccountState, CookieJar, SignInResult};
 use crate::error::{Context, Result, bail};
-use crate::model::{StoreSite, compare_text, format_size};
+use crate::model::{Game, Site, StoreSite, compare_text, format_size};
 use crate::net;
 use crate::task::{Cancel, OnProgress, Progress};
 use crate::windows::crossover;
@@ -70,7 +70,7 @@ pub fn verify(core: &Aperto) -> Result<AccountState> {
 }
 
 pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
-    let ids = session(core, |jar| {
+    let user_data = |jar: &mut CookieJar| -> Result<Option<Vec<u64>>> {
         let response = net::session_get(jar, USER_DATA, Duration::from_secs(30)).context(UNREACHABLE)?;
         if matches!(response.status, 401 | 403) {
             return Ok(None);
@@ -78,12 +78,19 @@ pub fn owned_games(core: &Aperto) -> Result<Vec<OwnedGame>> {
         if !(200..300).contains(&response.status) {
             bail!(UNREACHABLE);
         }
-        match owned_app_ids(&response.body) {
-            Some(ids) => Ok(Some(ids)),
-            // Signed out, Steam answers with empty lists, and so it does for an account that owns
-            // nothing; the account page tells them apart.
-            None => Ok(signed_in(jar).context(UNREACHABLE)?.then(Vec::new)),
+        Ok(owned_app_ids(&response.body))
+    };
+    let ids = session(core, |jar| {
+        if let Some(ids) = user_data(jar)? {
+            return Ok(Some(ids));
         }
+        // Signed out, Steam answers with empty lists, and so it does for an account that owns
+        // nothing; the account page tells them apart. Loading it may renew an expired sign-in
+        // cookie, so the lists are asked for once more with the renewed one.
+        if !signed_in(jar).context(UNREACHABLE)? {
+            return Ok(None);
+        }
+        Ok(Some(user_data(jar)?.unwrap_or_default()))
     })?;
     let Some(ids) = ids else {
         accounts::refused(core, StoreSite::Steam);
@@ -232,7 +239,19 @@ pub fn install(core: &Aperto, game: &OwnedGame, cancel: &Cancel, on_progress: On
         }
     }
     crate::scan::scan_games_folder(core, true)?;
-    core.notifier.notify(format!("{title} is installed"), "Steam finished installing it. It is in your library.");
+    // A game the user removed but kept on disk is not brought back by the scan; installing it
+    // again asks for it back.
+    let (listed, linked_id) = core.store.read(|library| {
+        let linked = |item: &&Game| item.link(Site::Steam).is_some_and(|link| link.id == game.id);
+        (library.listed().any(|item| linked(&item)), library.games.iter().find(linked).map(|item| item.id.clone()))
+    });
+    let in_library = listed || linked_id.is_some_and(|id| crate::library::restore_game(core, &id).is_ok());
+    let detail = if in_library {
+        "Steam finished installing it. It is in your library."
+    } else {
+        "Steam finished installing it."
+    };
+    core.notifier.notify(format!("{title} is installed"), detail);
     Ok(())
 }
 

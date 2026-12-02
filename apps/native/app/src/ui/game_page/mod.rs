@@ -261,6 +261,7 @@ impl GamePage {
     /// Follows the snapshot: loads another game, or brings controls in step with saved values.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(game) = self.game(cx).cloned() else {
+            self.save_typed_flags(window, cx);
             self.game_id = None;
             cx.notify();
             return;
@@ -358,17 +359,23 @@ impl GamePage {
         cx.notify();
     }
 
+    /// Before the page leaves a game: GPUI sends the flags field's Blur on the next frame,
+    /// after the switch, so an unsaved edit is saved here, to the game it was typed for.
+    fn save_typed_flags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.game_id.clone().filter(|id| self.state.read(cx).snapshot.game(id).is_some()) else {
+            return;
+        };
+        let text = self.flags.read(cx).value().to_string();
+        if text != self.saved_flags {
+            let changes = aperto_core::library::GameChanges { flags: Some(text), ..Default::default() };
+            self.save(window, cx, move |core| aperto_core::library::update_game(core, &id, changes));
+        }
+    }
+
     /// A new game: everything per game starts over.
     fn load(&mut self, game: &Game, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_typed_flags(window, cx);
         if let Some(old) = self.game_id.as_deref().and_then(|id| self.state.read(cx).snapshot.game(id)).cloned() {
-            // GPUI sends the flags field's Blur on the next frame, after this switch, so an
-            // unsaved edit is saved here, to the game it was typed for.
-            let text = self.flags.read(cx).value().to_string();
-            if text != self.saved_flags {
-                let (id, changes) =
-                    (old.id.clone(), aperto_core::library::GameChanges { flags: Some(text), ..Default::default() });
-                self.save(window, cx, move |core| aperto_core::library::update_game(core, &id, changes));
-            }
             // GPUI keeps a decoded image until it is removed; the banner is up to 2400 px wide
             // and the icon 900 px (lists show small thumbnails instead).
             for slot in [Slot::Banner, Slot::Icon] {

@@ -17,6 +17,9 @@ const LIBRARY: &str = r#"{
 }"#;
 
 fn open(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<AppState>, AnyWindowHandle) {
+    // Core's startup threads (account checks) report changes from their own threads, which the
+    // test scheduler would flag as nondeterminism at random.
+    cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let games = dir.path().join("games");
     for name in ["Moon Road", "Ember"] {
@@ -105,10 +108,17 @@ async fn an_archived_entry_lists_after_the_games_and_its_page_offers_unarchive(c
     assert_eq!(shown(&state, cx), "Ember");
 }
 
-#[gpui_kit::test]
-async fn unsaved_launch_flags_are_saved_to_their_game_when_a_click_switches_games(cx: &mut TestAppContext) {
+/// Types launch flags into Ember's field, then taps `target` with no frame between mouse down
+/// and up (a trackpad tap), so the field's Blur comes after the page leaves Ember. Returns the
+/// selection after the tap and Ember's saved flags.
+fn type_flags_then_tap(target: gpui_kit::ElementId, cx: &mut TestAppContext) -> (String, Vec<String>) {
     use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ScrollDelta, point, px};
-    let (_dir, state, window) = open(cx);
+    let (dir, state, window) = open(cx);
+    let core = state.read_with(cx, |state, _| state.core.clone().unwrap());
+    let path = dir.path().join("Night Train v1.2.zip");
+    core.scans.archives.lock().unwrap().push(ArchivedEntry { path, name: "Night Train".into() });
+    core.changed();
+    cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.scroll("game-name", ScrollDelta::Pixels(point(px(0.), px(-2000.))), cx);
@@ -117,11 +127,9 @@ async fn unsaved_launch_flags_are_saved_to_their_game_when_a_click_switches_game
     })
     .unwrap();
     cx.run_until_parked();
-    // A trackpad tap: down and up with no frame between, so the field's Blur comes after the
-    // switch to the other game.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let position = window.find(("game-row", 1usize)).bounds().center();
+        let position = window.find(target).bounds().center();
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
         let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
         window.dispatch_event(down.to_platform_input(), cx);
@@ -131,10 +139,23 @@ async fn unsaved_launch_flags_are_saved_to_their_game_when_a_click_switches_game
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
     cx.run_until_parked();
-    assert_eq!(shown(&state, cx), "Moon Road");
-    let flags = state.read_with(cx, |state, _| {
-        state.snapshot.library.games.iter().find(|game| game.name == "Ember").unwrap().flags.clone()
-    });
+    state.read_with(cx, |state, _| {
+        let ember = state.snapshot.library.games.iter().find(|game| game.name == "Ember").unwrap();
+        (state.selected.clone().unwrap(), ember.flags.clone())
+    })
+}
+
+#[gpui_kit::test]
+async fn unsaved_launch_flags_are_saved_to_their_game_when_a_click_switches_games(cx: &mut TestAppContext) {
+    let (selected, flags) = type_flags_then_tap(("game-row", 1usize).into(), cx);
+    assert_eq!(selected, "0c7b4a4e-7d2b-4e43-9c41-3f1f2a6b9d10");
+    assert_eq!(flags, ["--disable-gpu"]);
+}
+
+#[gpui_kit::test]
+async fn unsaved_launch_flags_are_saved_when_a_click_opens_an_archived_entry(cx: &mut TestAppContext) {
+    let (selected, flags) = type_flags_then_tap(("archive-row", 0usize).into(), cx);
+    assert!(selected.ends_with("Night Train v1.2.zip"));
     assert_eq!(flags, ["--disable-gpu"]);
 }
 

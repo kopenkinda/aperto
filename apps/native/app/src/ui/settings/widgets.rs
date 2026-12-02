@@ -262,8 +262,18 @@ pub fn remote_image(url: &str, cx: &mut App) -> Option<PathBuf> {
 pub fn cover(url: Option<&str>, w: Pixels, h: Pixels, cx: &mut App) -> AnyElement {
     let file = url.and_then(|url| remote_image(url, cx));
     let muted = cx.theme().muted;
+    // GPUI keeps a decoded image for the session and store art can be 2560 px wide, so list
+    // covers show a small thumbnail instead.
+    let side = w.max(h);
+    let source = |file: PathBuf| -> ImageSource {
+        if side <= px(64.) {
+            crate::ui::common::thumbnail(&file, url.unwrap_or_default(), 2 * f32::from(side) as u32).into()
+        } else {
+            file.into()
+        }
+    };
     match file {
-        Some(file) => img(file)
+        Some(file) => img(source(file))
             .w(w)
             .h(h)
             .flex_shrink_0()
