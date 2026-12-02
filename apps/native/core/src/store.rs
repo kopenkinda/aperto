@@ -260,8 +260,10 @@ impl Store {
         let written =
             atomic_write(&self.previous_file(), model::encode_compact(&inner.library).as_bytes(), 0o600, None)
                 .and_then(|()| atomic_write(&self.file, text.as_bytes(), 0o600, Some(&unchanged)));
+        let mut published = true;
         for (temporary, file) in pending {
             if written.is_err() || fs::rename(&temporary, &file).is_err() {
+                published = false;
                 let _ = fs::remove_file(temporary);
             }
         }
@@ -269,8 +271,11 @@ impl Store {
         inner.written = Some(text);
         inner.library = next;
         inner.revision += 1;
-        for file in unused {
-            let _ = fs::remove_file(file);
+        // A new image that could not be put in place leaves the old one as the only picture.
+        if published {
+            for file in unused {
+                let _ = fs::remove_file(file);
+            }
         }
         drop(inner);
         self.notifier.changed();

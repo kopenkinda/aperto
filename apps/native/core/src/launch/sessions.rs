@@ -203,13 +203,8 @@ impl Tracker {
         let game_id = self.store.read(|library| {
             library.launches.iter().find(|launch| launch.id == launch_id).map(|launch| launch.game_id.clone())
         });
-        // An outside edit can leave library.json unreadable for a moment, which fails the save.
-        // A session's end (`hook`) retries for a minute rather than leaving the launch Running; a
-        // launch that failed to start reports at once.
-        let mut attempts = if hook { 60 } else { 1 };
-        loop {
-            attempts -= 1;
-            let saved = self.store.update(|library| {
+        let save = || {
+            self.store.update(|library| {
                 let Some(launch) = library.launches.iter_mut().find(|launch| launch.id == launch_id) else {
                     return Ok(());
                 };
@@ -231,21 +226,28 @@ impl Tracker {
                     game.playtime = Some(total);
                 }
                 Ok(())
-            });
-            match saved {
-                Ok(()) => break,
-                Err(error) if attempts == 0 => {
-                    log::warn!("Could not save launch result: {error:#}");
-                    self.notifier.changed();
-                    break;
-                }
-                Err(_) => std::thread::sleep(Duration::from_secs(1)),
+            })
+        };
+        let mut saved = save();
+        // The gameEnd hook runs once, after the first try, so a slow save never holds it past quit.
+        if hook && let Some(game) = game_id.and_then(|id| self.store.read(|library| library.game(&id).cloned())) {
+            hooks::game_hook(&self.store, HookEvent::GameEnd, &game);
+        }
+        // An outside edit can leave library.json unreadable for a moment, which fails the save.
+        // A session's end (`hook`) retries for a minute rather than leaving the launch Running; a
+        // launch that failed to start reports at once.
+        let mut retries = if hook { 59 } else { 0 };
+        while let Err(error) = &saved {
+            if retries == 0 {
+                log::warn!("Could not save launch result: {error:#}");
+                self.notifier.changed();
+                break;
             }
+            retries -= 1;
+            std::thread::sleep(Duration::from_secs(1));
+            saved = save();
         }
         if hook {
-            if let Some(game) = game_id.and_then(|id| self.store.read(|library| library.game(&id).cloned())) {
-                hooks::game_hook(&self.store, HookEvent::GameEnd, &game);
-            }
             self.recording.fetch_sub(1, Ordering::SeqCst);
         }
     }
