@@ -36,36 +36,10 @@ pub fn open_main(cx: &mut App) {
     }
 }
 
-/// Opens Settings (or brings it forward), on `page` if given, else the last page shown.
+/// Opens Settings as a dialog over the main window (Owner decision), on `page` if given, else on
+/// the last page shown. When Settings is already open it only switches the page.
 pub fn open_settings(page: Option<settings::Page>, cx: &mut App) {
-    let existing = cx.try_global::<Windows>().and_then(|w| w.settings).filter(|h| cx.windows().contains(h));
-    if let Some(handle) = existing {
-        cx.defer(move |cx| {
-            handle
-                .update(cx, |root, window, cx| {
-                    if let (Some(page), Ok(view)) = (page, root.downcast::<base::Root>()) {
-                        view.update(cx, |root, cx| {
-                            if let Ok(settings) = root.view().clone().downcast::<settings::Settings>() {
-                                settings.update(cx, |settings, cx| settings.set_page(page, cx));
-                            }
-                        });
-                    }
-                    window.activate_window();
-                })
-                .ok();
-        });
-        return;
-    }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(896.), px(720.)), cx))),
-        window_min_size: Some(size(px(720.), px(520.))),
-        titlebar: Some(TitlebarOptions { title: Some("Settings".into()), ..Default::default() }),
-        ..Default::default()
-    };
-    match gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| settings::Settings::new(page, window, cx))) {
-        Ok((handle, _)) => cx.default_global::<Windows>().settings = Some(handle),
-        Err(error) => log::error!("Could not open Settings: {error:#}"),
-    }
+    with_main_window(cx, move |window, cx| settings::open(page, window, cx));
 }
 
 /// Runs `f` in the main window (opening it if needed), after the current dispatch.
