@@ -57,10 +57,9 @@ pub fn playable(game: &Game, snapshot: &Snapshot) -> bool {
 }
 
 /// Electron's `destructive` button: `destructive/20` fill, `destructive/30` on hover, red text.
-/// The kit's `.danger()` mixes the theme's danger color, already 20%, down to 20% again (4%) and
-/// uses it as the text color too, so it reads as disabled. The resting fill is a style: the
-/// custom variant's base color would also draw the border, and a disabled [`Button`] otherwise
-/// draws the variant's resting colors.
+/// The kit's `.danger()` also draws its border in the 20% fill, doubling the tint on the edge where
+/// Electron's border is clear. The resting fill is a style: the custom variant's base color would
+/// also draw the border, and a disabled [`Button`] otherwise draws the variant's resting colors.
 fn destructive(button: Button, cx: &App) -> Button {
     let red = crate::theme::tokens::destructive();
     let colors = ButtonCustomVariant::new(cx).foreground(red).hover(red.opacity(0.3)).active(red.opacity(0.3));
@@ -768,7 +767,6 @@ impl GamePage {
                 Button::new("empty-action")
                     .primary()
                     .large()
-                    .font_weight(FontWeight::MEDIUM)
                     .map(
                         |button| {
                             if scanning { button.child(Spinner::new()) } else { button.icon(Hugeicon::FolderOpen) }

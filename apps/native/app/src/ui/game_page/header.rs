@@ -110,7 +110,6 @@ impl GamePage {
                 Button::new(if slot == Slot::Icon { "change-icon" } else { "change-banner" })
                     .outline()
                     .small()
-                    .font_weight(FontWeight::MEDIUM)
                     .icon(Hugeicon::Image01)
                     .label(if slot == Slot::Icon { "Change icon" } else { "Change banner" })
                     .disabled(busy)
@@ -369,7 +368,6 @@ impl GamePage {
             .h(px(42.))
             .min_w(px(142.))
             .text_base()
-            .font_weight(FontWeight::MEDIUM)
             .child(if running {
                 common::icon(Hugeicon::StopFilled, 16.)
             } else {

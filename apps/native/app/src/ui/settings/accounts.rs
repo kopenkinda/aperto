@@ -1,10 +1,10 @@
 //! One store account row (spec: ui-settings.md §3), used by Settings > Accounts and by Add games
 //! for a store that is not signed in. It reads only the snapshot's `AccountState`.
 
-use super::widgets::Button;
 use super::widgets::{self, TaskState, field, hint};
 use crate::platform::webview;
 use crate::state::AppState;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::accounts::{self, AccountState};
 use aperto_core::model::{self, StoreSite};

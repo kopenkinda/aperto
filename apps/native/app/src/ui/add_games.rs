@@ -540,7 +540,6 @@ impl Render for AddGames {
         widgets::nav_shell("Add games", nav, pane.into_any_element(), cx)
             .id("add-games")
             .track_focus(&self.focus)
-            .relative()
             .child(close_button())
     }
 }

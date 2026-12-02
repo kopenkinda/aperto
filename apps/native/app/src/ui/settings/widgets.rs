@@ -115,17 +115,6 @@ pub fn shown_error(error: &anyhow::Error) -> Option<String> {
     (!aperto_core::error::is_cancelled(error)).then(|| error.to_string())
 }
 
-/// `common::Button` with Electron's `font-medium` label, which it does not set yet. Drop this
-/// once it does.
-pub struct Button;
-
-impl Button {
-    #[allow(clippy::new_ret_no_self)]
-    pub fn new(id: impl Into<ElementId>) -> common::Button {
-        common::Button::new(id).font_weight(FontWeight::MEDIUM)
-    }
-}
-
 /// [`common::field`] with a hint that may hold a link or code (`common::field` takes plain text).
 pub fn field(
     label: impl Into<SharedString>,

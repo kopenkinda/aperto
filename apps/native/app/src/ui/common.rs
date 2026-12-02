@@ -92,7 +92,8 @@ pub fn field(
 /// A setting that is only an explanation, such as what runs a game.
 pub fn note(label: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    field(label, div().min_h(px(32.)).flex().items_center().text_sm().text_color(muted).child(text.into()), None, cx)
+    let text = div().flex_1().min_w_0().child(text.into());
+    field(label, div().min_h(px(32.)).flex().items_center().text_sm().text_color(muted).child(text), None, cx)
 }
 
 /// A switch field's control column keeps the 32px row height.
@@ -184,9 +185,10 @@ pub fn tabular() -> FontFeatures {
 /// | default | 32     | 10        | 6   | 14     | 16   | 10     |
 /// | large   | 36     | 10        | 6   | 14     | 16   | 10     |
 ///
-/// With only an icon it is square (`icon-xs` 24, `icon-sm` 28, `icon` 32, `icon-lg` 36). Disabled
-/// is the normal look at 50% opacity; an open outline or ghost trigger is `muted`, as in Electron.
-/// A text size set on the button (`.text_base()`) replaces the size's.
+/// With only an icon it is square (`icon-xs` 24, `icon-sm` 28, `icon` 32, `icon-lg` 36), and
+/// `icon-sm` keeps the 16px icon; a split button's arrow half is `sm` and keeps 14. Labels are
+/// `font-medium`. Disabled is the normal look at 50% opacity; an open outline or ghost trigger is
+/// `muted`, as in Electron. A text size or weight set on the button replaces the default.
 #[derive(IntoElement)]
 pub struct Button {
     base: KitButton,
@@ -286,7 +288,7 @@ impl Button {
         match self.variant {
             ButtonVariant::Primary => (theme.primary, clear, theme.primary_foreground),
             ButtonVariant::Secondary => (theme.secondary, clear, theme.secondary_foreground),
-            ButtonVariant::Danger => (theme.danger, clear, theme.danger_foreground),
+            ButtonVariant::Danger => (theme.button_danger, clear, theme.button_danger_foreground),
             ButtonVariant::Link => (clear, clear, theme.link),
             _ => (clear, clear, theme.secondary_foreground),
         }
@@ -348,14 +350,14 @@ impl ParentElement for Button {
 
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let icon_only = self.children.is_empty();
         // height, x padding, gap, text, icon, radius
         let (height, pad, gap, text, icon_size, radius) = match self.size {
             Size::XSmall => (24., 8., 4., 12., 12., 8.),
-            Size::Small => (28., 10., 4., 12.8, 14., 8.),
+            Size::Small => (28., 10., 4., 12.8, if icon_only && self.joined.is_none() { 16. } else { 14. }, 8.),
             Size::Large => (36., 10., 6., 14., 16., 10.),
             Size::Medium | Size::Size(_) => (32., 10., 6., 14., 16., 10.),
         };
-        let icon_only = self.children.is_empty();
         let filled = !self.outline && matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Danger);
         let divider = cx.theme().primary_foreground.opacity(0.15);
         let (bg, border, fg) = self.resting(cx);
@@ -393,6 +395,7 @@ impl RenderOnce for Button {
             .when_some(self.accessibility_label, KitButton::accessibility_label)
             .rounded(px(radius))
             .h(px(height))
+            .font_weight(FontWeight::MEDIUM)
             .map(|this| if icon_only { this.w(px(height)).px_0() } else { this.px(px(pad)) })
             .when(opened, |this| this.bg(muted))
             .when(self.disabled, |this| this.bg(bg).border_color(border).text_color(fg).opacity(0.5))
@@ -570,9 +573,11 @@ impl AssetSource for Assets {
 
 const APERTO_MARK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="270 182 500 680"><path d="M302 792V330A66 66 0 0 1 368 264H524A66 66 0 0 1 590 330V792" fill="none" stroke="black" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/><path fill-rule="evenodd" d="M632 262C632 252 638 244 647 240L718 209C732 203 748 213 748 228V828C748 843 732 853 718 847L647 816C638 812 632 804 632 794Z M682 528a16 16 0 1 0 32 0a16 16 0 1 0 -32 0Z"/><path d="M388 446V638L520 542Z" stroke="black" stroke-width="28" stroke-linejoin="round"/></svg>"#;
 
-/// The app glyph, in the current text color unless colored.
+/// The app glyph `size` tall, in the current text color unless colored. GPUI scales an svg to its
+/// box's width, so the 500x680 glyph gets a narrower box, centered in `size` as Electron's `size-4`.
 pub fn aperto_mark(size: f32) -> Icon {
-    Icon::default().data(APERTO_MARK.as_bytes()).size(px(size))
+    let width = size * 500. / 680.;
+    Icon::default().data(APERTO_MARK.as_bytes()).size(px(size)).w(px(width)).mx(px((size - width) / 2.))
 }
 
 fn embedded(format: ImageFormat, bytes: &[u8]) -> Arc<Image> {

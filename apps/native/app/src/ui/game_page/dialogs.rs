@@ -84,7 +84,6 @@ impl GamePage {
                             Button::new("artwork-file")
                                 .outline()
                                 .mr_auto()
-                                .font_weight(FontWeight::MEDIUM)
                                 .icon(Hugeicon::FolderOpen)
                                 .label("Choose file…")
                                 .disabled(busy)
@@ -92,7 +91,7 @@ impl GamePage {
                                     choose.update(cx, |this, cx| this.choose_artwork(slot, window, cx)).ok();
                                 }),
                         )
-                        .child(Button::new("artwork-download").primary().font_weight(FontWeight::MEDIUM).label("Download").loading(busy).disabled(busy || url.is_empty()).on_click(
+                        .child(Button::new("artwork-download").primary().label("Download").loading(busy).disabled(busy || url.is_empty()).on_click(
                             move |_, window, cx| {
                                 download.update(cx, |this, cx| this.download_artwork(slot, window, cx)).ok();
                             },
@@ -214,10 +213,9 @@ impl GamePage {
                 )
                 .footer(
                     common::dialog_footer(cx)
-                        .child(Button::new("confirm-cancel").outline().font_weight(FontWeight::MEDIUM).label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("confirm-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(
                             super::destructive(Button::new("confirm-delete"), cx)
-                                .font_weight(FontWeight::MEDIUM)
                                 .label(match (trash, steam) {
                                     (false, _) => "Remove",
                                     (true, true) => "Uninstall in Steam",
@@ -258,13 +256,11 @@ impl GamePage {
                         .child(
                             Button::new("restore-cancel")
                                 .outline()
-                                .font_weight(FontWeight::MEDIUM)
                                 .label("Cancel")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             super::destructive(Button::new("restore-confirm"), cx)
-                                .font_weight(FontWeight::MEDIUM)
                                 .label("Restore")
                                 .disabled(busy)
                                 .on_click(move |_, window, cx| {

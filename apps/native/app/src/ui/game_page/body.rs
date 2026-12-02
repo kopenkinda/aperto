@@ -77,14 +77,6 @@ fn heading(title: &'static str, aside: Option<String>, cx: &App) -> Div {
     )
 }
 
-/// Electron's `Note`: a setting that is only an explanation. (`common::note` puts the text
-/// straight in a flex row, where it does not wrap.)
-fn note(label: &'static str, text: impl Into<SharedString>, cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let text = div().flex_1().min_w_0().type_sm().text_color(muted).child(text.into());
-    common::field(label, div().min_h(px(32.)).flex().items_center().child(text), None, cx)
-}
-
 impl GamePage {
     pub(super) fn render_body(&self, game: &Game, window: &mut Window, cx: &Context<Self>) -> AnyElement {
         let wide = window.viewport_size().width >= px(1024.);
@@ -241,7 +233,6 @@ impl GamePage {
                     .outline()
                     .small()
                     .child(common::agent_logo(&first.id, 14.))
-                    .font_weight(FontWeight::MEDIUM)
                     .label(format!("Ask {} to fix", first.name))
                     .when(!others.is_empty(), |button| button.joined(Side::Left))
                     .on_click(ask),
@@ -349,7 +340,6 @@ impl GamePage {
                     this.child(
                         Button::new("save-name")
                             .primary()
-                            .font_weight(FontWeight::MEDIUM)
                             .label("Save")
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.save_name(window, cx))),
@@ -364,7 +354,7 @@ impl GamePage {
         match kind {
             Kind::Windows => {
                 if let Some(steam) = &game.steam {
-                    rows.push(note(
+                    rows.push(common::note(
                         "Runs through",
                         format!("Steam in the “{}” CrossOver bottle, which keeps the game’s updates and DRM working. Play via Aperto runs it in the bottle directly instead.", steam.bottle),
                         cx,
@@ -396,17 +386,17 @@ impl GamePage {
                 let hint = self.downgraded.then(|| "Aperto backed up this game's browser data first. Saves may not load in an older runtime.".into());
                 rows.push(common::field("NW.js runtime", Select::new(&self.runtime.select).id("game-runtime").placeholder("None").disabled(running), hint, cx));
             }
-            Kind::Rgss => rows.push(note(
+            Kind::Rgss => rows.push(common::note(
                 "Runs with",
                 "mkxp-z, natively on this Mac, with the RPG Maker RTP when the game needs it. Both are downloaded the first time.",
                 cx,
             )),
-            Kind::Renpy => rows.push(note(
+            Kind::Renpy => rows.push(common::note(
                 "Runs with",
                 "The game's own Mac build if it has one, otherwise the Ren'Py release it was made with, downloaded from renpy.org the first time.",
                 cx,
             )),
-            Kind::Mac => rows.push(note("Opens with", "macOS, like double-clicking the app in Finder.", cx)),
+            Kind::Mac => rows.push(common::note("Opens with", "macOS, like double-clicking the app in Finder.", cx)),
         }
         if kind.sandboxable() {
             let on = self.pending.sandbox.unwrap_or(game.sandbox_on());
@@ -634,13 +624,12 @@ impl GamePage {
                             .child(
                                 Button::new("restore-plugins")
                                     .outline()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .icon(Hugeicon::Undo02)
                                     .label("Restore original")
                                     .disabled(busy || running)
                                     .on_click(cx.listener(|this, _, window, cx| this.open_restore_plugins(window, cx))),
                             )
-                            .child(Button::new("show-backup").ghost().font_weight(FontWeight::MEDIUM).label("Show backup").on_click(cx.listener(|this, _, window, cx| {
+                            .child(Button::new("show-backup").ghost().label("Show backup").on_click(cx.listener(|this, _, window, cx| {
                                 let Some(id) = this.game_id.clone() else { return };
                                 this.run(window, cx, move |core| aperto_core::meta::plugins::backup_file(core, &id), |_, file, _, cx| cx.reveal_path(&file));
                             }))),
@@ -798,22 +787,17 @@ impl GamePage {
                                     .outline()
                                     .small()
                                     .flex_1()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .icon(Hugeicon::LinkSquare02)
                                     .label("Open")
                                     .on_click(action(|this, _, site, window, cx| this.open_source(site, window, cx))),
                             )
                             .when(site != Site::F95, |this| {
                                 this.child(
-                                    Button::new("link-change")
-                                        .outline()
-                                        .small()
-                                        .flex_1()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .label("Change")
-                                        .on_click(action(|_, id, site, window, cx| {
+                                    Button::new("link-change").outline().small().flex_1().label("Change").on_click(
+                                        action(|_, id, site, window, cx| {
                                             crate::ui::metadata_dialog::open(id, site, window, cx)
-                                        })),
+                                        }),
+                                    ),
                                 )
                             })
                             .child(
@@ -821,7 +805,6 @@ impl GamePage {
                                     .ghost()
                                     .small()
                                     .flex_1()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(tokens::destructive())
                                     .label("Unlink")
                                     .on_click(action(|this, id, site, window, cx| {

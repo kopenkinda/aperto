@@ -1,10 +1,11 @@
 //! Settings > Links & tags > Tags: Find online, Blocked, the tag list with rename, color, block
 //! and delete (spec: ui-settings.md §4). Owner: ui-settings.
 
-use super::settings::widgets::{self, Button, TaskState, count, field, hint};
+use super::settings::widgets::{self, TaskState, count, field, hint};
 use super::tag_editor::{TagEditor, TagsChanged};
 use crate::state::AppState;
 use crate::theme::Type as _;
+use crate::ui::common::Button;
 use crate::ui::common::{self, Hugeicon};
 use aperto_core::meta::{linking, tags};
 use aperto_core::model::{self, TagColor};

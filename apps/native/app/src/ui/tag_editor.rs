@@ -304,8 +304,10 @@ impl Render for TagEditor {
         let ring = theme.ring;
         let weak = cx.entity().downgrade();
         let probe = common::width_probe(self.width.clone(), weak.clone());
+        // Electron's field is a `PopoverTrigger`, not a `Button`: regular weight.
         let field = Button::new("tag-field")
             .outline()
+            .font_weight(FontWeight::NORMAL)
             .w_full()
             .h_8()
             .pl_1()

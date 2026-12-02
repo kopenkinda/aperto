@@ -91,10 +91,7 @@ pub fn downloads_button(state: &Entity<AppState>, cx: &App) -> AnyElement {
                             Button::new(("stop-download", index))
                                 .ghost()
                                 .small()
-                                .size(px(28.))
-                                .px_0()
-                                // icon-sm keeps Electron's 16px icon; `.icon()` would draw it at 14.
-                                .child(crate::ui::common::icon(Hugeicon::Cancel01, 16.))
+                                .icon(Hugeicon::Cancel01)
                                 .accessibility_label(format!("Stop {}", download.title))
                                 .tooltip(if site == StoreSite::Steam {
                                     "Stop following this install; Steam goes on installing it"

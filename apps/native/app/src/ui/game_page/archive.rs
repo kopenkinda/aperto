@@ -148,7 +148,6 @@ impl GamePage {
                                     .h(px(42.))
                                     .min_w(px(142.))
                                     .text_base()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .icon(Hugeicon::Archive)
                                     .label("Unarchive")
                                     .loading(running)
@@ -159,16 +158,12 @@ impl GamePage {
                             )
                             .when(running, |this| {
                                 this.child(
-                                    Button::new("stop-unarchive")
-                                        .outline()
-                                        .large()
-                                        .h(px(44.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .label("Stop")
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    Button::new("stop-unarchive").outline().large().h(px(44.)).label("Stop").on_click(
+                                        cx.listener(|this, _, _, cx| {
                                             this.archive.cancel.cancel();
                                             cx.notify();
-                                        })),
+                                        }),
+                                    ),
                                 )
                             }),
                     )
@@ -308,20 +303,15 @@ impl GamePage {
                         .child(
                             Button::new("password-cancel")
                                 .outline()
-                                .font_weight(FontWeight::MEDIUM)
                                 .label("Cancel")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(
-                            Button::new("password-unarchive")
-                                .primary()
-                                .font_weight(FontWeight::MEDIUM)
-                                .label("Unarchive")
-                                .on_click(move |_, window, cx| {
-                                    let archive = archive.clone();
-                                    submit.update(cx, |this, cx| this.submit_password(archive, window, cx)).ok();
-                                }),
-                        ),
+                        .child(Button::new("password-unarchive").primary().label("Unarchive").on_click(
+                            move |_, window, cx| {
+                                let archive = archive.clone();
+                                submit.update(cx, |this, cx| this.submit_password(archive, window, cx)).ok();
+                            },
+                        )),
                 )
         });
     }

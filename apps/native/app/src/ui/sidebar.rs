@@ -611,7 +611,7 @@ impl Sidebar {
                     .gap_2()
                     .type_xs()
                     .text_color(theme.muted_foreground)
-                    .child(mark(16.).text_color(theme.muted_foreground))
+                    .child(common::aperto_mark(16.).text_color(theme.muted_foreground))
                     .child(
                         div()
                             .flex()
@@ -641,7 +641,7 @@ impl Sidebar {
                     .flex()
                     .when(has_folder, |this| {
                         this.child(
-                            footer_button("scan", Hugeicon::Refresh, "Scan games folder", scanning)
+                            footer_button("scan", Hugeicon::Refresh, "Scan games folder")
                                 .loading(scanning)
                                 .disabled(scanning)
                                 .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
@@ -649,12 +649,12 @@ impl Sidebar {
                     })
                     .child(downloads)
                     .child(
-                        footer_button("add-games", Hugeicon::PlusSign, "Add games", false)
+                        footer_button("add-games", Hugeicon::PlusSign, "Add games")
                             .disabled(self.busy)
                             .on_click(|_, window, cx| super::add_games::open(None, window, cx)),
                     )
                     .child(
-                        footer_button("settings", Hugeicon::Settings02, "Settings", false)
+                        footer_button("settings", Hugeicon::Settings02, "Settings")
                             .on_click(|_, _, cx| crate::window::open_settings(None, cx)),
                     ),
             )
@@ -804,25 +804,9 @@ fn row_tile(game: &model::Game, data_dir: Option<&Path>, cx: &App) -> Div {
     }
 }
 
-/// A footer button: Electron's ghost `icon-sm`, 28 square with a 16px icon (the shared small
-/// button draws `sm`'s 14px one). The icon is a child so it keeps its size; while `loading`
-/// the kit's spinner takes its place.
-fn footer_button(id: &'static str, icon: Hugeicon, label: &'static str, loading: bool) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .w(px(28.))
-        .px_0()
-        .when(!loading, |button| button.child(common::icon(icon, 16.)))
-        .accessibility_label(label)
-        .tooltip(label)
-}
-
-/// The app glyph in a `size` box, as Electron's `size-4` svg draws it: GPUI scales an svg to its
-/// box's width, so the 500x680 glyph gets a narrower box to stay `size` tall.
-fn mark(size: f32) -> Icon {
-    let width = size * 500. / 680.;
-    common::aperto_mark(size).w(px(width)).mx(px((size - width) / 2.))
+/// A footer button: Electron's ghost `icon-sm`.
+fn footer_button(id: &'static str, icon: Hugeicon, label: &'static str) -> Button {
+    Button::new(id).ghost().small().icon(icon).accessibility_label(label).tooltip(label)
 }
 
 pub fn first_letter(name: &str) -> String {
@@ -914,7 +898,7 @@ fn game_menu(
             .on_click(menu_action(sidebar, id, |this, id, _, cx| this.toggle(id, Via::Steam, cx))),
         )
         .when(steam && !active, |menu| {
-            menu.item(item("Play via Aperto", mark(16.), !playable).on_click(menu_action(
+            menu.item(item("Play via Aperto", common::aperto_mark(16.), !playable).on_click(menu_action(
                 sidebar,
                 id,
                 |this, id, _, cx| this.toggle(id, Via::Aperto, cx),
@@ -1034,7 +1018,7 @@ fn menu_icon(icon: Icon) -> Icon {
 
 /// One context-menu row as Electron draws it: 16px icon, 8px to the label, 50% when disabled,
 /// in `tone` (`--destructive`) or `foreground`. Drawn here rather than by the kit's item, whose
-/// height is fixed and whose danger color is the 20% button tint.
+/// height is fixed.
 fn menu_item(label: &'static str, icon: Icon, tone: Option<Hsla>, disabled: bool, foreground: Hsla) -> PopupMenuItem {
     let color = tone.unwrap_or(foreground);
     let color = if disabled { color.opacity(0.5) } else { color };

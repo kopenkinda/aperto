@@ -6,11 +6,11 @@ mod runtimes;
 pub(crate) mod widgets;
 
 use self::accounts::AccountRow;
-use self::widgets::Button;
 use self::widgets::{TaskState, count, field, hint};
 use super::common::{self, Choice, Groups, Picker};
 use super::tag_manager::TagManager;
 use crate::state::AppState;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::launch::components::Component;
 use aperto_core::launch::nwjs::Release;

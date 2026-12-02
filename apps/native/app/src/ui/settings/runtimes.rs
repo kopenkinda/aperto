@@ -3,9 +3,9 @@
 
 use super::Settings;
 use super::common::{self, Choice, Groups};
-use super::widgets::Button;
 use super::widgets::{self, count};
 use crate::theme::Type as _;
+use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::launch::components::{Component, ComponentKind};
 use aperto_core::launch::nwjs;

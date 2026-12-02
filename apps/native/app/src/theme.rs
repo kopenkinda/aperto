@@ -46,10 +46,12 @@ const APERTO_THEME: &str = r##"{
       "muted.foreground": "#a1a1a1",
       "accent.background": "#262626",
       "accent.foreground": "#fafafa",
-      "danger.background": "#ff646733",
+      "danger.background": "#ff6467",
       "danger.foreground": "#ff6467",
-      "danger.hover.background": "#ff64674d",
-      "danger.active.background": "#ff64674d",
+      "button.danger.background": "#ff646733",
+      "button.danger.foreground": "#ff6467",
+      "button.danger.hover.background": "#ff64674d",
+      "button.danger.active.background": "#ff64674d",
       "border": "#ffffff1a",
       "input.border": "#ffffff26",
       "ring": "#737373",
@@ -178,7 +180,7 @@ pub mod tokens {
         rgb(0x171717).into()
     }
 
-    /// `--destructive` as text and fills (the kit's `danger` is the 20% button tint).
+    /// `--destructive` as text and fills (the kit's `danger`).
     pub fn destructive() -> Hsla {
         rgb(0xff6467).into()
     }
