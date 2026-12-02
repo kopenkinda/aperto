@@ -3,7 +3,8 @@
 //! agent logos, remote images, and copy helpers.
 
 use crate::state::AppState;
-use crate::ui::common::Hugeicon;
+use crate::theme::Type as _;
+use crate::ui::common::{self, Hugeicon};
 use aperto_core::model::Site;
 use aperto_core::{Aperto, Result};
 use gpui_kit::base::TestTextExt as _;
@@ -114,8 +115,18 @@ pub fn shown_error(error: &anyhow::Error) -> Option<String> {
     (!aperto_core::error::is_cancelled(error)).then(|| error.to_string())
 }
 
-/// One setting row (Electron `Field`): 144px label column, the control, and a hint below it that
-/// may hold a link.
+/// `common::Button` with Electron's `font-medium` label, which it does not set yet. Drop this
+/// once it does.
+pub struct Button;
+
+impl Button {
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(id: impl Into<ElementId>) -> common::Button {
+        common::Button::new(id).font_weight(FontWeight::MEDIUM)
+    }
+}
+
+/// [`common::field`] with a hint that may hold a link or code (`common::field` takes plain text).
 pub fn field(
     label: impl Into<SharedString>,
     control: impl IntoElement,
@@ -127,12 +138,13 @@ pub fn field(
         .px_4()
         .py_3()
         .flex()
+        .items_start()
         .gap_4()
         .child(
             div()
                 .w(px(144.))
                 .flex_shrink_0()
-                .min_h(px(32.))
+                .h(px(32.))
                 .flex()
                 .items_center()
                 .text_sm()
@@ -140,7 +152,7 @@ pub fn field(
                 .child(label.into()),
         )
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(control).when_some(hint, |column, hint| {
-            column.child(div().text_xs().text_color(theme.muted_foreground).child(hint))
+            column.child(div().type_xs().text_color(theme.muted_foreground).child(hint))
         }))
         .into_any_element()
 }
@@ -170,7 +182,7 @@ pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
     div().text_color(cx.theme().muted_foreground).child(div().child(text.clone()).test_text(text))
 }
 
-/// Electron `Alert`: rounded box with an optional title; `destructive` colors the text.
+/// [`common::alert`] with a plain-text description, recorded for UI tests.
 pub fn alert(
     id: impl Into<ElementId>,
     icon: Option<Hugeicon>,
@@ -179,37 +191,9 @@ pub fn alert(
     destructive: bool,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let description = description.into();
-    let color = if destructive { theme.danger_foreground } else { theme.foreground };
-    div()
-        .id(id)
-        .flex()
-        .gap_2()
-        .px(px(10.))
-        .py_2()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.popover)
-        .text_sm()
-        .text_color(color)
-        .when_some(icon, |this, icon| this.child(Icon::new(icon).size(px(16.)).mt(px(2.))))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .min_w_0()
-                .when_some(title, |this, title| this.child(div().font_weight(FontWeight::MEDIUM).child(title)))
-                .child(
-                    div()
-                        .when(!destructive || title.is_some(), |this| this.text_color(theme.muted_foreground))
-                        .child(description.clone())
-                        .test_text(description),
-                ),
-        )
-        .into_any_element()
+    let body = div().child(description.clone()).test_text(description).into_any_element();
+    common::alert(destructive, icon, title, Some(body), cx).id(id).into_any_element()
 }
 
 /// The destructive alert a surface shows for its task error.
@@ -234,28 +218,60 @@ pub fn site_list(sites: &[Site]) -> String {
 }
 
 /// Remote covers and banners (store search results, owned games), downloaded once per run by
-/// core and shown by path (GPUI has no HTTP client). `None` until downloaded or when it failed.
+/// core and shown by path (GPUI has no HTTP client). A long store list queues its images, so
+/// they do not fill the background pool that snapshot refreshes also need.
 #[derive(Default)]
-struct RemoteImages(HashMap<String, Option<PathBuf>>);
+struct RemoteImages {
+    /// `None` while queued, downloading, or after a failure.
+    files: HashMap<String, Option<PathBuf>>,
+    queue: Vec<String>,
+    downloading: usize,
+}
 impl Global for RemoteImages {}
 
+const IMAGE_DOWNLOADS: usize = 4;
+/// A failed image is forgotten after this, so the next draw that shows it tries again.
+const IMAGE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub fn remote_image(url: &str, cx: &mut App) -> Option<PathBuf> {
-    if let Some(entry) = cx.default_global::<RemoteImages>().0.get(url) {
+    let images = cx.default_global::<RemoteImages>();
+    if let Some(entry) = images.files.get(url) {
         return entry.clone();
     }
-    cx.default_global::<RemoteImages>().0.insert(url.to_string(), None);
-    let address = url.to_string();
+    images.files.insert(url.to_string(), None);
+    images.queue.push(url.to_string());
+    next_image(cx);
+    None
+}
+
+/// Starts the newest queued download (the one on screen) when a slot is free.
+fn next_image(cx: &mut App) {
+    let images = cx.default_global::<RemoteImages>();
+    if images.downloading >= IMAGE_DOWNLOADS {
+        return;
+    }
+    let Some(url) = images.queue.pop() else { return };
+    images.downloading += 1;
+    let address = url.clone();
     let job = cx.background_spawn(async move { aperto_core::meta::artwork::download_image(&address) });
-    let url = url.to_string();
     cx.spawn(async move |cx| {
         let file = job.await.inspect_err(|error| log::warn!("Could not download {url}: {error:#}")).ok();
+        let failed = file.is_none();
         cx.update(|cx| {
-            cx.default_global::<RemoteImages>().0.insert(url, file);
-            cx.refresh_windows();
+            let images = cx.default_global::<RemoteImages>();
+            images.downloading -= 1;
+            if let Some(file) = file {
+                images.files.insert(url.clone(), Some(file));
+                cx.refresh_windows();
+            }
+            next_image(cx);
         });
+        if failed {
+            cx.background_executor().timer(IMAGE_RETRY).await;
+            cx.update(|cx| cx.default_global::<RemoteImages>().files.remove(&url));
+        }
     })
     .detach();
-    None
 }
 
 /// A remote image, or a muted box until it is there.
@@ -286,11 +302,18 @@ pub fn cover(url: Option<&str>, w: Pixels, h: Pixels, cx: &mut App) -> AnyElemen
 }
 
 /// The dialog shell Settings and Add games share: a 192px nav on the sidebar color beside a
-/// scrolling pane.
+/// scrolling pane. It is laid over the dialog's body rather than sized to it: the body scrolls
+/// and a percentage height inside it takes the content's, which scrolled the nav away with it.
+/// The body's padding box reaches 3px (the kit's focus ring width) past the dialog's top and
+/// bottom, hence the insets.
 pub fn nav_shell(title: &'static str, nav: Vec<AnyElement>, pane: AnyElement, cx: &App) -> Div {
     let theme = cx.theme();
     div()
-        .size_full()
+        .absolute()
+        .top(px(3.))
+        .bottom(px(3.))
+        .left_0()
+        .right_0()
         .flex()
         .overflow_hidden()
         .rounded(px(14.))
@@ -346,10 +369,11 @@ pub fn nav_icon(icon: Hugeicon, cx: &App) -> AnyElement {
     Icon::new(icon).size(px(16.)).text_color(cx.theme().muted_foreground).into_any_element()
 }
 
-/// The dialog around a nav shell: 896 wide, 85% of the window high (at most 720), no padding.
+/// The dialog around a nav shell: centered, 896 wide, 85% of the window high (at most 720), no
+/// padding.
 pub fn shell_dialog(dialog: Dialog, window: &Window, cx: &App) -> Dialog {
     let height = (window.viewport_size().height * 0.85).min(px(720.));
-    dialog.w(px(896.)).h(height).p_0().rounded(px(14.)).bg(cx.theme().popover)
+    dialog.centered().w(px(896.)).h(height).p_0().rounded(px(14.)).bg(cx.theme().popover)
 }
 
 /// "5 minutes ago", "yesterday" (Intl.RelativeTimeFormat "en", numeric auto), for ISO `time`.

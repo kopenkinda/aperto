@@ -1,12 +1,11 @@
 //! Settings > Links & tags > Tags: Find online, Blocked, the tag list with rename, color, block
 //! and delete (spec: ui-settings.md §4). Owner: ui-settings.
 
-use super::settings::widgets::{self, TaskState, count, field, hint};
+use super::settings::widgets::{self, Button, TaskState, count, field, hint};
 use super::tag_editor::{TagEditor, TagsChanged};
 use crate::state::AppState;
-use crate::theme;
-use crate::ui::common::Button;
-use crate::ui::common::Hugeicon;
+use crate::theme::Type as _;
+use crate::ui::common::{self, Hugeicon};
 use aperto_core::meta::{linking, tags};
 use aperto_core::model::{self, TagColor};
 use gpui_kit::component::button::ButtonVariants as _;
@@ -17,7 +16,8 @@ use gpui_kit::{prelude::*, *};
 
 pub struct TagManager {
     pub state: Entity<AppState>,
-    /// Settings' task: renames, colors, blocks and deletes report there.
+    /// Renames, colors, blocks and deletes. Their errors show above the tag list, beside what
+    /// failed, rather than at the top of the Settings pane, which is scrolled out of view here.
     task: Entity<TaskState>,
     query: Entity<InputState>,
     blocked: Entity<TagEditor>,
@@ -33,12 +33,14 @@ pub struct TagManager {
 }
 
 impl TagManager {
-    pub fn new(task: Entity<TaskState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
+        let task = cx.new(|_| TaskState::default());
         let library = &state.read(cx).snapshot.library;
         let blocked_tags = library.blocked().to_vec();
         let query = cx.new(|cx| InputState::new(window, cx));
-        let rename = cx.new(|cx| InputState::new(window, cx));
+        // Electron's `maxLength={40}`.
+        let rename = cx.new(|cx| InputState::new(window, cx).validate(|name, _| name.chars().count() <= 40));
         let blocked = cx.new(|cx| TagEditor::new(blocked_tags, "Block a tag", window, cx));
         let _subscriptions = vec![
             cx.observe_in(&state, window, |this, _, window, cx| this.sync(window, cx)),
@@ -144,14 +146,7 @@ impl TagManager {
         .detach();
     }
 
-    fn tag_row(
-        &self,
-        index: usize,
-        tag: &str,
-        n: usize,
-        color: Option<TagColor>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn tag_row(&self, index: usize, tag: &str, n: usize, color: Option<TagColor>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let open = self.menu.as_deref() == Some(tag);
         let weak = cx.entity().downgrade();
@@ -193,9 +188,9 @@ impl TagManager {
             .px_2()
             .py_1()
             .hover(|style| style.bg(theme.accent.opacity(0.5)))
-            .child(dot(color, px(10.), cx))
+            .child(common::tag_dot(color, cx).size(px(10.)))
             .child(div().flex_1().min_w_0().truncate().child(tag.to_string()))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(count(n, "game", "games")))
+            .child(div().type_xs().text_color(theme.muted_foreground).child(count(n, "game", "games")))
             .child(menu)
             .into_any_element()
     }
@@ -237,7 +232,7 @@ impl TagManager {
                     .hover(|style| style.bg(theme.foreground.opacity(0.1)))
                     .cursor_pointer()
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
-                    .child(dot(option, px(16.), cx))
+                    .child(common::tag_dot(option, cx).size_4())
                     .on_click(move |_, _, cx| {
                         let tag = tag.clone();
                         weak.update(cx, |this, cx| {
@@ -332,7 +327,7 @@ impl TagManager {
                     .flex_col()
                     .gap_1()
                     .child(Input::new(&self.rename).id("tag-name"))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(helper)),
+                    .child(div().type_xs().text_color(theme.muted_foreground).child(helper)),
             )
             .child(div().flex().flex_wrap().gap(px(6.)).children(colors))
             .child(actions)
@@ -376,22 +371,53 @@ fn refill_report(report: &linking::RefillReport) -> String {
     text
 }
 
-/// A tag's color dot; gray for tags without a color.
-fn dot(color: Option<TagColor>, size: Pixels, cx: &App) -> Div {
-    let fill = color.map_or(cx.theme().muted_foreground.opacity(0.4), theme::tag_dot);
-    div().size(size).flex_shrink_0().rounded_full().bg(fill)
+/// Electron's small text buttons under a field's control ("Re-add missing tags", "Block the 4
+/// tags"): `text-xs font-medium text-foreground/80`, underlined on hover, faded while disabled.
+fn text_button(
+    id: &'static str,
+    label: String,
+    tooltip: Option<&'static str>,
+    disabled: bool,
+    cx: &Context<TagManager>,
+    on_click: impl Fn(&mut TagManager, &mut Context<TagManager>) + 'static,
+) -> Div {
+    let foreground = cx.theme().foreground;
+    let button = div()
+        .id(id)
+        .type_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(foreground.opacity(0.8))
+        .child(label)
+        .when_some(tooltip, |button, tooltip| {
+            button.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx))
+        })
+        .map(|button| {
+            if disabled {
+                button.opacity(0.5)
+            } else {
+                button
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(foreground).underline())
+                    .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+            }
+        });
+    // Its own width, not the column's.
+    div().flex().child(button)
 }
 
 impl Render for TagManager {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let busy = self.task.read(cx).busy;
-        let library = self.state.read(cx).snapshot.library.clone();
+        let (busy, error) = {
+            let task = self.task.read(cx);
+            (task.busy, task.error.clone())
+        };
+        let library = &self.state.read(cx).snapshot.library;
         let counts = model::tag_counts(&library.games);
-        let sites = widgets::site_list(&model::available_sites(&library));
-        let shown_sites = model::shown_sites(&library);
+        let sites = widgets::site_list(&model::available_sites(library));
+        let shown_sites = model::shown_sites(library);
         let searched = widgets::site_list(&shown_sites);
-        let linked_to = |game: &model::Game| !model::linked_sites(game, Some(&library)).is_empty();
+        let linked_to = |game: &model::Game| !model::linked_sites(game, Some(library)).is_empty();
         // Unlinked games are looked up on the shown sites; with none shown they would only be
         // skipped (Electron still counted them, SUSPECT).
         let unlinked = library
@@ -407,6 +433,9 @@ impl Render for TagManager {
             format!("Find tags for {}", count(unlinked, "game", "games"))
         } else if bannerless > 0 {
             format!("Find banners for {}", count(bannerless, "game", "games"))
+        } else if shown_sites.is_empty() && library.games.iter().any(|game| !linked_to(game)) {
+            // The unlinked games are not counted, as there is nowhere to look them up.
+            "No link sites ticked".into()
         } else {
             "Every game is linked".into()
         };
@@ -442,39 +471,20 @@ impl Render for TagManager {
                 ),
             )
             .when(linked > 0, |column| {
-                column.child(
-                    div().flex().child(
-                        Button::new("refill-tags")
-                            .link()
-                            .xsmall()
-                            .label(format!(
-                                "Re-add missing tags from the pages of {}",
-                                count(linked, "linked game", "linked games")
-                            ))
-                            .tooltip("Tags you removed by hand come back too, unless they are blocked.")
-                            .disabled(self.tagging)
-                            .on_click(cx.listener(|this, _, _, cx| this.find_online(true, cx))),
-                    ),
-                )
+                let label =
+                    format!("Re-add missing tags from the pages of {}", count(linked, "linked game", "linked games"));
+                let tooltip = Some("Tags you removed by hand come back too, unless they are blocked.");
+                column.child(text_button("refill-tags", label, tooltip, self.tagging, cx, |this, cx| {
+                    this.find_online(true, cx)
+                }))
             });
 
         let blocked =
             div().flex().flex_col().gap(px(6.)).child(self.blocked.clone()).when(!single.is_empty(), |column| {
-                let label = if single.len() == 1 {
-                    "Block the 1 tag only one game has".to_string()
-                } else {
-                    format!("Block the {} tags only one game has", single.len())
-                };
-                column.child(
-                    div().flex().child(
-                        Button::new("block-single")
-                            .link()
-                            .xsmall()
-                            .label(label)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.block(single.clone(), cx))),
-                    ),
-                )
+                let label = format!("Block the {} only one game has", count(single.len(), "tag", "tags"));
+                column.child(text_button("block-single", label, None, busy, cx, move |this, cx| {
+                    this.block(single.clone(), cx)
+                }))
             });
 
         let query = self.query.read(cx).value().trim().to_lowercase();
@@ -497,6 +507,7 @@ impl Render for TagManager {
             .gap_2()
             .px_4()
             .py_3()
+            .children(widgets::error_alert("tags-error", &error, cx))
             .child(
                 Input::new(&self.query)
                     .id("search-tags")

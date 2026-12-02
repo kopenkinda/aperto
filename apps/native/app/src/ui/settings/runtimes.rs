@@ -3,8 +3,9 @@
 
 use super::Settings;
 use super::common::{self, Choice, Groups};
+use super::widgets::Button;
 use super::widgets::{self, count};
-use crate::ui::common::Button;
+use crate::theme::Type as _;
 use crate::ui::common::Hugeicon;
 use aperto_core::launch::components::{Component, ComponentKind};
 use aperto_core::launch::nwjs;
@@ -145,10 +146,9 @@ impl Settings {
                 .px_4()
                 .py_3()
                 .child(div().flex().items_center().gap_2().child(install))
-                .child(widgets::hint(
+                .child(div().type_xs().text_color(cx.theme().muted_foreground).child(widgets::hint(
                     "Official macOS ARM64 builds, verified before installing. New games use the newest one.",
-                ))
-                .text_xs()
+                )))
                 .into_any_element(),
         );
         let components = self.components.clone();
@@ -228,7 +228,7 @@ impl Settings {
                 Some(list) if list.is_empty() => format!("Nothing downloaded yet. {hint}"),
                 Some(_) => hint.to_string(),
             };
-            rows.push(div().px_4().py_3().text_xs().text_color(muted).child(widgets::hint(text)).into_any_element());
+            rows.push(div().px_4().py_3().type_xs().text_color(muted).child(widgets::hint(text)).into_any_element());
         }
         rows
     }

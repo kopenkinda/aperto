@@ -1,13 +1,13 @@
 //! One store account row (spec: ui-settings.md §3), used by Settings > Accounts and by Add games
 //! for a store that is not signed in. It reads only the snapshot's `AccountState`.
 
+use super::widgets::Button;
 use super::widgets::{self, TaskState, field, hint};
 use crate::platform::webview;
 use crate::state::AppState;
-use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::accounts::{self, AccountState};
-use aperto_core::model::StoreSite;
+use aperto_core::model::{self, StoreSite};
 use aperto_core::stores;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -120,8 +120,11 @@ impl AccountRow {
 
     fn signed_in(&self, name: &str, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         let store = self.store;
-        let busy = self.task.read(cx).busy;
-        let has_folder = self.state.read(cx).snapshot.library.games_folder.is_some();
+        let library = &self.state.read(cx).snapshot.library;
+        let has_folder = library.games_folder.is_some();
+        // A DLsite account stays listed while DLsite is hidden, so it can sign out; its games
+        // list would only fail.
+        let library_button = self.library_button && model::shown_stores(library).contains(&store);
         let control = div()
             .flex()
             .items_center()
@@ -136,7 +139,7 @@ impl AccountRow {
                     .flex()
                     .test_text(format!("Signed in as {name}")),
             )
-            .when(self.library_button, |row| {
+            .when(library_button, |row| {
                 row.child(
                     Button::new(("your-games", store as usize))
                         .outline()
@@ -149,7 +152,7 @@ impl AccountRow {
                 Button::new(("sign-out", store as usize))
                     .ghost()
                     .label("Sign out")
-                    .disabled(busy)
+                    .disabled(self.task.read(cx).busy)
                     .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
             );
         let copy = if store == StoreSite::Steam || has_folder { signed_in_hint(store) } else { NO_FOLDER };
