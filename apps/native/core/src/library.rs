@@ -6,8 +6,16 @@
 //! check (`core.idle(id)`).
 
 use crate::Aperto;
-use crate::error::Result;
+use crate::error::{Context, Result, anyhow, bail};
+use crate::model::{self, Kind};
+use crate::scan::{self, ScanOptions, within};
+use crate::store::{GAME_DATA, home, owned_path};
+use regex::Regex;
+use std::cmp::Ordering;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Changed settings of one game; `None` fields are left alone (the UI sends only what changed).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -26,72 +34,471 @@ pub struct GameChanges {
     pub sandbox: Option<bool>,
 }
 
+const GONE: &str = "This game is no longer in the library.";
+
 /// Applies [`GameChanges`] with the Electron validation and copy.
 pub fn update_game(core: &Aperto, id: &str, changes: GameChanges) -> Result<()> {
-    let _ = (core, id, changes);
-    todo!("scan")
+    let _lock = core.lock(id)?;
+    let game = core.game(id)?;
+    let kind = game.kind();
+    let name = match &changes.name {
+        Some(name) => {
+            let name = name.trim();
+            if name.is_empty() || name.encode_utf16().count() > 160 {
+                bail!("Enter a display name between 1 and 160 characters.");
+            }
+            Some(name.to_string())
+        }
+        None => None,
+    };
+    // A renamed game can keep running; launch settings wait until it closes.
+    if changes != (GameChanges { name: changes.name.clone(), ..Default::default() }) {
+        core.idle(id)?;
+    }
+    // Mac and Windows games take plain arguments; only NW.js has runtimes and switch rules.
+    let flags = match &changes.flags {
+        Some(text) if kind == Kind::Nwjs => Some(model::parse_flags(text)?),
+        Some(text) => Some(model::parse_arguments(text)?),
+        None => None,
+    };
+    if changes.sandbox.is_some() && !kind.sandboxable() {
+        bail!("Aperto cannot sandbox this kind of game.");
+    }
+    let chosen = |place: &Option<Option<String>>| place.as_ref().is_some_and(|place| place.as_deref().is_some_and(|name| !name.is_empty()));
+    if changes.bottle.is_some() || changes.wrapper.is_some() || changes.high_resolution.is_some() {
+        if kind != Kind::Windows {
+            bail!("Only Windows games run in a bottle.");
+        }
+        if let Some(steam) = &game.steam
+            && (changes.bottle.as_ref().is_some_and(|bottle| bottle.as_deref() != Some(steam.bottle.as_str())) || chosen(&changes.wrapper))
+        {
+            bail!("A Steam game runs in the bottle Steam installed it in.");
+        }
+    }
+    if let Some(runtime) = &changes.runtime {
+        if kind != Kind::Nwjs {
+            bail!("Only NW.js games use a runtime.");
+        }
+        if let Some(version) = runtime {
+            if !core.store.read(|library| library.runtimes.iter().any(|item| &item.version == version)) {
+                bail!("Install this runtime before assigning it.");
+            }
+            // Older runtimes may corrupt the data a newer one wrote, so it is copied first.
+            if let Some(current) = &game.runtime
+                && model::compare_versions(version, current) == Ordering::Less
+            {
+                let data = owned_path(&core.data_dir, "browser-data", id)?;
+                if data.exists() {
+                    let backup = owned_path(&core.data_dir, "browser-data-backups", id)?.join(uuid::Uuid::new_v4().to_string());
+                    copy_folder(&data, &backup).context("The browser data could not be backed up.")?;
+                }
+            }
+        }
+    }
+    core.store.update(|library| {
+        if let Some(Some(version)) = &changes.runtime
+            && !library.runtimes.iter().any(|item| &item.version == version)
+        {
+            bail!("The selected runtime was removed. Choose another version.");
+        }
+        let game = library.game_mut(id).ok_or_else(|| anyhow!(GONE))?;
+        if let Some(name) = name {
+            game.name = name;
+        }
+        if let Some(flags) = flags {
+            game.flags = flags;
+        }
+        if let Some(sandbox) = changes.sandbox {
+            game.sandbox = Some(sandbox);
+        }
+        // A game runs in one place, so choosing a bottle or a wrapper clears the other.
+        if let Some(bottle) = &changes.bottle {
+            game.bottle = bottle.clone();
+        }
+        if let Some(wrapper) = &changes.wrapper {
+            game.wrapper = wrapper.clone();
+        }
+        if chosen(&changes.bottle) {
+            game.wrapper = None;
+        }
+        if chosen(&changes.wrapper) {
+            game.bottle = None;
+        }
+        if let Some(high_resolution) = changes.high_resolution {
+            game.high_resolution = Some(high_resolution);
+        }
+        if let Some(runtime) = &changes.runtime {
+            game.runtime = runtime.clone();
+        }
+        Ok(())
+    })
+}
+
+/// Copies a folder, keeping links as links.
+fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&source)?, &target)?;
+        } else if kind.is_dir() {
+            copy_folder(&source, &target)?;
+        } else {
+            fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Sets a game's tags (through `allowed_tags`).
 pub fn set_tags(core: &Aperto, id: &str, tags: &[String]) -> Result<()> {
-    let _ = (core, id, tags);
-    todo!("scan")
+    let _lock = core.lock(id)?;
+    core.game(id)?;
+    core.store.update(|library| {
+        let tags = model::allowed_tags(library, tags);
+        library.game_mut(id).ok_or_else(|| anyhow!(GONE))?.tags = tags;
+        Ok(())
+    })
 }
 
 /// Removes a game. `trash_folder`: uninstall through Steam for Steam installs, else move its
 /// folder (and NW.js browser data) to the Trash, then forget it. Otherwise mark it removed,
 /// deleting its browser data first when `delete_data`.
 pub fn remove(core: &Aperto, id: &str, delete_data: bool, trash_folder: bool) -> Result<()> {
-    let _ = (core, id, delete_data, trash_folder);
-    todo!("scan")
+    let _lock = core.lock(id)?;
+    let game = core.game(id)?;
+    core.idle(id)?;
+    // Checked again here, since the library may have changed since the dialog asked.
+    if trash_folder {
+        if model::steam_app(&game).is_some() {
+            crate::windows::crossover::steam_uninstall(core, &game)?;
+        } else {
+            let folder = trash_target(core, &game)?;
+            trash::delete(&folder).context("The game's folder could not be moved to the Trash.")?;
+            // Browser data can hold saves, so it goes to the Trash too, where it can be put back.
+            let browser_data = owned_path(&core.data_dir, "browser-data", id)?;
+            if browser_data.exists() {
+                trash::delete(&browser_data).context("The game's browser data could not be moved to the Trash.")?;
+            }
+        }
+        // Forgotten, so the game downloaded again is added as new rather than hidden as removed.
+        return forget(core, &[id.to_string()]);
+    }
+    if delete_data {
+        for category in ["browser-data", "browser-data-backups"] {
+            remove_all(&owned_path(&core.data_dir, category, id)?)?;
+        }
+    }
+    core.store.update(|library| {
+        library.game_mut(id).ok_or_else(|| anyhow!(GONE))?.removed = true;
+        Ok(())
+    })
+}
+
+/// Deletes a file or folder; one that is already gone is fine.
+fn remove_all(path: &Path) -> std::io::Result<()> {
+    let result = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// The folder "Delete from disk" would move to the Trash (widened through single-entry wrapper
 /// folders), or the refusal copy.
 pub fn folder_to_trash(core: &Aperto, id: &str) -> Result<PathBuf> {
-    let _ = (core, id);
-    todo!("scan")
+    let _lock = core.lock(id)?;
+    trash_target(core, &core.game(id)?)
+}
+
+/// The game's own folder, widened through wrapper folders that hold nothing else, as an extracted
+/// archive often leaves (`Game-v1.2/Game/`), but never to the games folder itself. Refuses folders
+/// that hold the games folder, the home folder, or another game.
+fn trash_target(core: &Aperto, game: &model::Game) -> Result<PathBuf> {
+    // Game folders are stored resolved, so the games folder is compared resolved too.
+    let library = core.library();
+    let top = library
+        .games_folder
+        .as_ref()
+        .map(|setting| fs::canonicalize(setting).map(|top| top.to_string_lossy().into_owned()).unwrap_or(setting.clone()));
+    let mut target = PathBuf::from(&game.folder);
+    while let Some(top) = &top
+        && let Some(parent) = target.parent().map(|parent| parent.to_string_lossy().into_owned())
+        && within(&parent, top)
+        && &parent != top
+    {
+        let siblings = fs::read_dir(&parent).map(|entries| entries.flatten().filter(|entry| entry.file_name() != ".DS_Store").count());
+        if siblings.ok() != Some(1) {
+            break;
+        }
+        target = PathBuf::from(parent);
+    }
+    let target_text = target.to_string_lossy();
+    let other = library.listed().find(|other| other.id != game.id && within(&other.folder, &target_text));
+    if let Some(other) = other {
+        bail!("The game's folder also holds {}, so Aperto will not move it to the Trash.", other.name);
+    }
+    let holds_games_folder = top.as_ref().is_some_and(|top| within(top, &target_text));
+    if target.parent().is_none() || within(&home().to_string_lossy(), &target_text) || holds_games_folder {
+        bail!("Aperto will not move this folder to the Trash. Remove it in Finder instead.");
+    }
+    Ok(target)
 }
 
 /// Brings a removed game back with its settings, tags and history.
 pub fn restore_game(core: &Aperto, id: &str) -> Result<()> {
-    let _ = (core, id);
-    todo!("scan")
+    let _lock = core.lock(id)?;
+    let library = core.library();
+    let Some(game) = library.game(id).filter(|game| game.removed) else {
+        bail!("This game is not in the removed games.");
+    };
+    if !Path::new(&game.root).exists() {
+        bail!("{}'s folder is gone, so it cannot come back.", game.name);
+    }
+    if library.listed().any(|other| other.root == game.root) {
+        bail!("{}'s folder is in the library again as another game.", game.name);
+    }
+    core.store.update(|library| {
+        library.game_mut(id).ok_or_else(|| anyhow!(GONE))?.removed = false;
+        Ok(())
+    })
 }
 
 /// Forgets a removed game for good (no-op for listed games).
 pub fn forget_game(core: &Aperto, id: &str) -> Result<()> {
-    let _ = (core, id);
-    todo!("scan")
+    let _lock = core.lock(id)?;
+    if core.store.read(|library| library.game(id).is_some_and(|game| game.removed)) {
+        forget(core, &[id.to_string()])?;
+    }
+    Ok(())
 }
 
 /// Drops games, their launches and backups in one write, then deletes their data folders.
 pub fn forget(core: &Aperto, ids: &[String]) -> Result<()> {
-    let _ = (core, ids);
-    todo!("scan")
+    core.store.update(|library| {
+        library.games.retain(|game| !ids.contains(&game.id));
+        library.launches.retain(|launch| !ids.contains(&launch.game_id));
+        library.backups.retain(|backup| !ids.contains(&backup.game_id));
+        Ok(())
+    })?;
+    for id in ids {
+        for category in GAME_DATA {
+            let removed = owned_path(&core.data_dir, category, id).and_then(|folder| Ok(remove_all(&folder)?));
+            if let Err(error) = removed {
+                log::warn!("Could not delete a game's data: {error:#}");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Startup: forgets games whose folders were deleted and deletes data folders of unknown games.
-/// STARTUP PATH: a no-op until the scan builder implements it.
+/// STARTUP PATH: must never panic. Cleaning up first means a game deleted while Aperto was closed
+/// and downloaded again is added as new by the scan.
 pub fn clean_up(core: &Aperto) -> Result<()> {
-    let _ = core;
+    static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-f0-9-]{36}$").unwrap());
+    let vanished: Vec<String> =
+        core.library().games.into_iter().filter(|game| deleted(Path::new(&game.folder))).map(|game| game.id).collect();
+    if !vanished.is_empty() {
+        forget(core, &vanished)?;
+    }
+    // Removed games count as known, so their data stays.
+    let known: Vec<String> = core.library().games.into_iter().map(|game| game.id).collect();
+    for category in GAME_DATA {
+        for entry in fs::read_dir(core.data_dir.join(category)).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if ID.is_match(&name) && !known.contains(&name) {
+                if let Err(error) = remove_all(&entry.path()) {
+                    log::warn!("Could not delete leftover game data: {error}");
+                }
+            }
+        }
+    }
     Ok(())
 }
 
 /// True only when the folder is really gone (not found), never for an unplugged `/Volumes` drive.
 pub fn deleted(folder: &Path) -> bool {
-    let _ = folder;
-    todo!("scan")
+    static VOLUME: LazyLock<Regex> = LazyLock::new(|| Regex::new("^/Volumes/[^/]+").unwrap());
+    let text = folder.to_string_lossy();
+    if let Some(volume) = VOLUME.find(&text)
+        && !Path::new(volume.as_str()).exists()
+    {
+        return false;
+    }
+    // Only "not found" counts; a folder Aperto may not read is still there.
+    fs::symlink_metadata(folder).is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 /// Points a game at a folder the user picked ("Locate it").
 pub fn relink(core: &Aperto, id: &str, folder: &Path) -> Result<()> {
-    let _ = (core, id, folder);
-    todo!("scan")
+    let _lock = core.lock(id)?;
+    let game = core.game(id)?;
+    core.idle(id)?;
+    let Some(candidate) = scan::detect_game(folder).filter(|candidate| candidate.kind == game.kind()) else {
+        bail!("No {} was found there.", game.kind().game_label());
+    };
+    let root = candidate.root.to_string_lossy().into_owned();
+    if core.store.read(|library| library.games.iter().any(|other| other.id != id && other.root == root)) {
+        bail!("That folder already belongs to another game reference.");
+    }
+    core.store.update(|library| {
+        let game = library.game_mut(id).ok_or_else(|| anyhow!(GONE))?;
+        game.folder = candidate.folder.to_string_lossy().into_owned();
+        game.root = root;
+        if let Some(executable) = &candidate.executable {
+            game.executable = Some(executable.to_string_lossy().into_owned());
+        }
+        Ok(())
+    })
 }
 
 /// Adds the games found in a folder the user picked ("From a folder…"), restoring removed ones.
-pub fn add_games_from(core: &Aperto, folder: &Path) -> Result<crate::scan::ScanReport> {
-    let _ = (core, folder);
-    todo!("scan")
+pub fn add_games_from(core: &Aperto, folder: &Path) -> Result<scan::ScanReport> {
+    scan::scan_folder(core, folder, ScanOptions { restore_removed: true, requested: true })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::tests::{open, scan, write_game};
+
+    /// "From a folder…" without the games installed on this Mac.
+    fn import(core: &Aperto, folder: &Path) -> model::Game {
+        let options = ScanOptions { restore_removed: true, requested: true };
+        scan::scan_with(core, folder, options, scan::tests::none).unwrap();
+        core.library().listed().next().unwrap().clone()
+    }
+
+    fn removed_games(core: &Aperto) -> Vec<String> {
+        let library = core.library();
+        library.games.iter().filter(|game| game.removed && Path::new(&game.root).exists()).map(|game| game.id.clone()).collect()
+    }
+
+    #[test]
+    fn persists_records_ignores_repeat_imports_and_reconnects_retained_data_on_re_import() {
+        let (dir, core, base) = open();
+        let folder = base.join("The Quiet Valley");
+        write_game(&folder, serde_json::json!({}));
+        let game = import(&core, &folder);
+        assert_eq!(game.name, "The Quiet Valley");
+        set_tags(&core, &game.id, &["Adventure".into(), " adventure ".into()]).unwrap();
+        crate::settings::set_favorite(&core, &game.id, true).unwrap();
+        let browser_data = owned_path(&core.data_dir, "browser-data", &game.id).unwrap();
+        fs::create_dir_all(&browser_data).unwrap();
+        fs::write(browser_data.join("save.json"), "save").unwrap();
+        import(&core, &folder);
+        assert_eq!(core.library().games.len(), 1);
+        remove(&core, &game.id, false, false).unwrap();
+        assert_eq!(core.library().listed().count(), 0);
+        assert_eq!(import(&core, &folder).id, game.id);
+        assert_eq!(fs::read_to_string(browser_data.join("save.json")).unwrap(), "save");
+        let reopened = Aperto::open(&dir.path().join("data")).unwrap().library();
+        assert_eq!((reopened.games[0].tags.clone(), reopened.games[0].is_favorite()), (vec!["adventure".to_string()], true));
+    }
+
+    #[test]
+    fn lists_removed_games_restores_them_with_their_settings_and_forgets_them_for_good() {
+        let (_dir, core, base) = open();
+        write_game(&base.join("The Quiet Valley"), serde_json::json!({}));
+        let game = import(&core, &base.join("The Quiet Valley"));
+        set_tags(&core, &game.id, &["rpg".into()]).unwrap();
+        remove(&core, &game.id, false, false).unwrap();
+        assert_eq!(removed_games(&core), [game.id.clone()]);
+        restore_game(&core, &game.id).unwrap();
+        assert_eq!(core.game(&game.id).unwrap().tags, ["rpg"]);
+        assert_eq!(removed_games(&core), Vec::<String>::new());
+        assert_eq!(restore_game(&core, &game.id).unwrap_err().to_string(), "This game is not in the removed games.");
+        remove(&core, &game.id, false, false).unwrap();
+        forget_game(&core, &game.id).unwrap();
+        assert!(core.library().games.is_empty());
+    }
+
+    #[test]
+    fn deletes_browser_data_only_when_selected_and_keeps_saves_and_plugin_backups() {
+        let (_dir, core, base) = open();
+        let folder = base.join("The Quiet Valley");
+        write_game(&folder, serde_json::json!({}));
+        let game = import(&core, &folder);
+        let data = |category: &str| owned_path(&core.data_dir, category, &game.id).unwrap();
+        fs::create_dir_all(data("browser-data")).unwrap();
+        fs::create_dir_all(data("plugin-backups")).unwrap();
+        fs::write(data("plugin-backups").join("original.js"), "plugins").unwrap();
+        fs::write(folder.join("save.json"), "original save").unwrap();
+        remove(&core, &game.id, true, false).unwrap();
+        assert!(!data("browser-data").exists());
+        assert!(data("plugin-backups").join("original.js").exists());
+        assert_eq!(fs::read_to_string(folder.join("save.json")).unwrap(), "original save");
+    }
+
+    #[test]
+    fn cleans_up_on_start_forgetting_games_deleted_meanwhile_and_their_leftover_data() {
+        let (_dir, core, base) = open();
+        let shelf = base.join("shelf");
+        write_game(&shelf.join("Moon Road"), serde_json::json!({"gameTitle": "Moon Road"}));
+        scan(&core, &shelf);
+        let moon = core.library().games[0].id.clone();
+        let orphan = owned_path(&core.data_dir, "browser-data", "00000000-0000-4000-8000-000000000000").unwrap();
+        let kept = owned_path(&core.data_dir, "browser-data", &moon).unwrap();
+        fs::create_dir_all(&orphan).unwrap();
+        fs::create_dir_all(&kept).unwrap();
+        clean_up(&core).unwrap();
+        assert!(!orphan.exists());
+        assert!(kept.exists());
+        fs::remove_dir_all(shelf.join("Moon Road")).unwrap();
+        clean_up(&core).unwrap();
+        assert!(core.library().games.is_empty());
+        assert!(!kept.exists());
+    }
+
+    #[test]
+    fn a_game_on_an_unplugged_drive_is_not_deleted() {
+        assert!(!deleted(Path::new("/Volumes/Aperto Test Drive That Is Not Here/Games/Moon Road")));
+        assert!(deleted(Path::new("/tmp/aperto-test-folder-that-is-not-here")));
+        assert!(!deleted(Path::new("/tmp")));
+    }
+
+    #[test]
+    fn trashes_a_games_folder_with_its_archive_wrapper_but_never_the_games_folder() {
+        let (_dir, core, base) = open();
+        let shelf = base.join("shelf");
+        write_game(&shelf.join("Ember_Road-v1/Ember Road"), serde_json::json!({"gameTitle": "Ember Road"}));
+        write_game(&shelf.join("Ash"), serde_json::json!({"gameTitle": "Ash"}));
+        fs::write(shelf.join("Ash/notes.txt"), "z").unwrap();
+        crate::settings::set_games_folder(&core, Some(shelf.to_string_lossy().into_owned())).unwrap();
+        scan(&core, &shelf);
+        let named = |name: &str| core.library().games.iter().find(|game| game.name.starts_with(name)).unwrap().clone();
+        assert_eq!(folder_to_trash(&core, &named("Ember").id).unwrap(), shelf.join("Ember_Road-v1"));
+        assert_eq!(folder_to_trash(&core, &named("Ash").id).unwrap(), shelf.join("Ash"));
+        // A game sitting directly in the games folder would take every other game with it.
+        let ember = named("Ember");
+        crate::settings::set_games_folder(&core, Some(ember.folder.clone())).unwrap();
+        assert!(folder_to_trash(&core, &ember.id).unwrap_err().to_string().contains("will not move"));
+    }
+
+    #[test]
+    fn keeps_launch_arguments_as_written_and_refuses_a_runtime_for_other_kinds() {
+        let (_dir, core, base) = open();
+        // A Ren'Py game: plain arguments like Windows games, and no icon to import.
+        let folder = base.join("Lantern Road");
+        for part in ["renpy", "game"] {
+            fs::create_dir_all(folder.join(part)).unwrap();
+        }
+        fs::write(folder.join("Lantern.py"), "").unwrap();
+        fs::write(folder.join("Lantern.sh"), "").unwrap();
+        let game = import(&core, &folder);
+        let flags = "-screen-fullscreen\n0\n-popupwindow";
+        update_game(&core, &game.id, GameChanges { flags: Some(flags.into()), ..Default::default() }).unwrap();
+        let runtime = GameChanges { runtime: Some(None), ..Default::default() };
+        assert_eq!(update_game(&core, &game.id, runtime).unwrap_err().to_string(), "Only NW.js games use a runtime.");
+        let bottle = GameChanges { bottle: Some(Some("Steam".into())), ..Default::default() };
+        assert_eq!(update_game(&core, &game.id, bottle).unwrap_err().to_string(), "Only Windows games run in a bottle.");
+        assert_eq!(core.game(&game.id).unwrap().flags, ["-screen-fullscreen", "0", "-popupwindow"]);
+    }
 }
