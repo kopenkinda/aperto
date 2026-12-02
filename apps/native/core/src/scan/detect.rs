@@ -107,7 +107,6 @@ pub fn inspect_root(folder: &Path, root: &Path) -> Result<Candidate> {
     let window = manifest.get("window").and_then(Value::as_object).unwrap_or(&empty);
     // Deployed MV games keep their data beside the main page, often in `www`.
     let app = root.join(Path::new(&main_path).parent().unwrap_or(Path::new("")));
-    let system = read_object(&app.join("data/System.json")).unwrap_or_default();
     let lower = main_path.to_lowercase();
     let confirmed = lower.ends_with(".html")
         || lower.ends_with(".htm")
@@ -116,12 +115,34 @@ pub fn inspect_root(folder: &Path, root: &Path) -> Result<Candidate> {
         || folder.join("nw.dll").exists()
         || folder.join("nw_elf.dll").exists()
         || (folder.to_string_lossy().ends_with(".app") && root.to_string_lossy().ends_with("app.nw"));
+    let artwork = window.get("icon").and_then(Value::as_str).and_then(|icon| local_file(&root, icon).ok());
+    Ok(Candidate {
+        kind: Kind::Nwjs,
+        executable: None,
+        folder: folder.to_path_buf(),
+        name: title(&manifest, &root, folder),
+        root,
+        confirmed,
+        artwork,
+        steam: None,
+        steam_app_id: None,
+    })
+}
+
+/// An NW.js game's title: `gameTitle` in the System.json beside the main page, the window's title,
+/// the manifest's `name`, else the first meaningful folder name; empty without one.
+pub(super) fn title(manifest: &Map<String, Value>, root: &Path, folder: &Path) -> String {
+    let main = manifest.get("main").and_then(Value::as_str).unwrap_or_default();
+    let main = decode_uri_component(main.split(['?', '#']).next().unwrap_or_default()).unwrap_or_default();
+    let app = root.join(Path::new(&main).parent().unwrap_or(Path::new("")));
+    let system = read_object(&app.join("data/System.json")).unwrap_or_default();
+    let window = manifest.get("window");
     let mut name = meaningful_value(system.get("gameTitle"))
-        .or_else(|| meaningful_value(window.get("title")))
+        .or_else(|| meaningful_value(window?.get("title")))
         .or_else(|| meaningful_value(manifest.get("name")));
     if name.is_none() {
         let home = home();
-        for location in [root.as_path(), folder, folder.parent().unwrap_or(Path::new("/"))] {
+        for location in [root, folder, folder.parent().unwrap_or(Path::new("/"))] {
             if location == home || location.parent().is_none() {
                 break;
             }
@@ -131,18 +152,7 @@ pub fn inspect_root(folder: &Path, root: &Path) -> Result<Candidate> {
             }
         }
     }
-    let artwork = window.get("icon").and_then(Value::as_str).and_then(|icon| local_file(&root, icon).ok());
-    Ok(Candidate {
-        kind: Kind::Nwjs,
-        executable: None,
-        folder: folder.to_path_buf(),
-        root,
-        name: name.unwrap_or_default(),
-        confirmed,
-        artwork,
-        steam: None,
-        steam_app_id: None,
-    })
+    name.unwrap_or_default()
 }
 
 /// Gives a manifest without a `name` one (slug of the game name), keeping the file's bytes

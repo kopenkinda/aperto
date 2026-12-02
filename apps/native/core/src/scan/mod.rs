@@ -226,7 +226,7 @@ fn discover(
             // Only games in the picked folder; Steam and Applications games are found on every scan.
             if existing.removed
                 && options.restore_removed
-                && scan_root.as_deref().is_some_and(|top| within(&folder, top))
+                && scan_root.as_deref().is_some_and(|top| within(&existing.folder, top))
             {
                 restored.insert(existing.id.clone());
             }
@@ -487,8 +487,8 @@ pub fn fingerprint(candidate: &Candidate) -> String {
         model::versions_in(&segments[segments.len().saturating_sub(count)..])
     };
     // Letters and digits only, so punctuation and spacing differences do not matter.
-    let plain = || {
-        let lower = candidate.name.to_lowercase();
+    let plain = |name: &str| {
+        let lower = name.to_lowercase();
         let spaced: String = lower.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
         spaced.split_whitespace().collect::<Vec<_>>().join(" ")
     };
@@ -503,21 +503,20 @@ pub fn fingerprint(candidate: &Candidate) -> String {
         // Windows builds are too large to hash; the executable's name and size stand in for content.
         let size = fs::metadata(executable).map(|meta| meta.len()).unwrap_or(0);
         let file = executable.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        serde_json::json!([plain(), last(&candidate.folder, 3), file, size])
+        serde_json::json!([plain(&candidate.name), last(&candidate.folder, 3), file, size])
     } else {
         // MV/MZ editors rewrite `System.json` on every save, so separate releases differ even when
         // their folders carry no version.
         let root = &candidate.root;
-        // Without `name`, which Aperto fills in when it is empty (detect::name_manifest).
-        let mut manifest: serde_json::Value =
+        // Without `name`, also as the title, which Aperto fills in when it is empty
+        // (detect::name_manifest).
+        let mut manifest: serde_json::Map<String, serde_json::Value> =
             serde_json::from_slice(&fs::read(root.join("package.json")).unwrap_or_default()).unwrap_or_default();
-        if let Some(manifest) = manifest.as_object_mut() {
-            manifest.remove("name");
-        }
+        manifest.remove("name");
         serde_json::json!([
-            plain(),
+            plain(&detect::title(&manifest, root, &candidate.folder)),
             last(root, 4),
-            sha256_hex(manifest.to_string().as_bytes()),
+            sha256_hex(serde_json::to_string(&manifest).unwrap_or_default().as_bytes()),
             read(root.join("data/System.json")),
             read(root.join("www/data/System.json")),
         ])
@@ -596,6 +595,14 @@ pub(crate) mod tests {
         fs::write(game.join("package.json"), r#"{"name":"","main":"index.html"}"#).unwrap();
         let before = fingerprint(&detect_game(&game).unwrap());
         detect::name_manifest(&game, "Moon Road v1.0.2").unwrap();
+        assert_eq!(fingerprint(&detect_game(&game).unwrap()), before);
+
+        // Titled only by its folder, and renamed in Aperto: the name written is not its title.
+        let game = base.join("Starfall");
+        write_game(&game, serde_json::json!({}));
+        fs::write(game.join("package.json"), r#"{"main":"index.html"}"#).unwrap();
+        let before = fingerprint(&detect_game(&game).unwrap());
+        detect::name_manifest(&game, "Night Sky").unwrap();
         assert_eq!(fingerprint(&detect_game(&game).unwrap()), before);
     }
 
