@@ -12,7 +12,7 @@ use super::names::{readable_name, versioned_name};
 use super::within;
 use crate::Aperto;
 use crate::error::{Cancelled, Context, Result, anyhow, bail};
-use crate::model::compare_text;
+use crate::model::{Kind, compare_text};
 use crate::store::home;
 use crate::task::{Cancel, OnProgress, Progress};
 use regex::Regex;
@@ -147,13 +147,21 @@ fn unarchive_locked(
         let Some(copy) = copy else {
             bail!("{name} was unarchived to {folder_text}, but Aperto found no game it can run in it.")
         };
-        // A copy of a game already in the library (extracted by hand): that game records the
-        // archive instead, and the copy goes, so unarchiving again does not pile up copies.
-        copied = true;
         let original = library
             .game_mut(&copy.id)
             .filter(|game| !game.removed)
             .ok_or_else(|| anyhow!("{name} holds a copy of {}, which you removed from your library.", copy.of))?;
+        // Only NW.js and Mac fingerprints hash game data; for the other kinds a newer release can
+        // look like a copy, so it is kept and reported rather than deleted.
+        if !matches!(original.kind(), Kind::Nwjs | Kind::Mac) {
+            bail!(
+                "{name} was unarchived to {folder_text}, but it looks like {}, which is already in your library.",
+                copy.of
+            )
+        }
+        // A copy of a game already in the library (extracted by hand): that game records the
+        // archive instead, and the copy goes, so unarchiving again does not pile up copies.
+        copied = true;
         original.source_archive = Some(archive_text.to_string());
         Ok(PathBuf::from(&original.folder))
     });

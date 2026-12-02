@@ -170,11 +170,24 @@ fn fetch(
     if legendary_name.is_some() && destination.file_name() == Some(name.as_ref()) {
         epic::record_move(core, &game.id, games_folder);
     }
-    crate::scan::scan_games_folder(core, true)?;
+    let report = crate::scan::scan_games_folder(core, true)?;
     let real = fs::canonicalize(&destination)?;
-    let found: Vec<String> = core.store.read(|library| {
+    let mut found: Vec<String> = core.store.read(|library| {
         library.listed().filter(|item| Path::new(&item.folder).starts_with(&real)).map(|item| item.id.clone()).collect()
     });
+    // A copy of a game the library already has (often one the user removed but kept on disk):
+    // that game comes back and the copy goes, so no stray duplicate stays in the games folder.
+    let copy =
+        report.iter().flat_map(|report| &report.duplicates).find(|copy| Path::new(&copy.folder).starts_with(&real));
+    if found.is_empty()
+        && let Some(copy) = copy
+    {
+        let _ = fs::remove_dir_all(&destination);
+        if core.store.read(|library| library.game(&copy.id).is_some_and(|item| item.removed)) {
+            crate::library::restore_game(core, &copy.id)?;
+        }
+        found.push(copy.id.clone());
+    }
     if found.is_empty() {
         let _ = Command::new("/usr/bin/open").arg("-R").arg(&destination).status();
         bail!("{} downloaded to {}, but Aperto found no game it can run in it.", game.title, destination.display());

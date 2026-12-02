@@ -61,7 +61,7 @@ impl GamePage {
         let data_dir = self.data_dir(cx);
         let banner = common::image_file(game, Slot::Banner, data_dir.as_deref());
         let background = theme.background;
-        let busy = self.busy > 0;
+        let busy = self.busy();
         let has_banner = banner.is_some();
         let backdrop = match (&banner, &self.artwork) {
             (Some(banner), _) => Some(
@@ -331,7 +331,7 @@ impl GamePage {
         let can_play = playable(game, snapshot);
         let steam = model::steam_app(game).is_some();
         // A preparing launch keeps the page busy, but Stop must stay reachable to cancel it.
-        let busy = self.busy > 0 && !running;
+        let busy = self.busy() && !running;
         let agents = model::shown_agents(&snapshot.agents, &snapshot.library);
         let terminal = aperto_core::launch::terminals::chosen(&snapshot.library, &snapshot.terminals);
         let launches: Vec<&Launch> =

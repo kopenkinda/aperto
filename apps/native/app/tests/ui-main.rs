@@ -137,3 +137,26 @@ async fn unsaved_launch_flags_are_saved_to_their_game_when_a_click_switches_game
     });
     assert_eq!(flags, ["--disable-gpu"]);
 }
+
+#[gpui_kit::test]
+async fn opening_the_tag_filter_lets_you_type_a_search_at_once(cx: &mut TestAppContext) {
+    let (_dir, _state, window) = open(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("tag-filter-trigger", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("tag-filter-row", 0usize)).is_some());
+        window.input("zzz", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("tag-filter-row", 0usize)).is_none());
+    })
+    .unwrap();
+}

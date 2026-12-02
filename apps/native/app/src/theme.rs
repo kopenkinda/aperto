@@ -85,7 +85,9 @@ pub fn init(cx: &mut App) {
         log::warn!("Could not load Geist: {error:#}");
     }
     Theme::update(cx, |theme| {
-        theme.font_size = px(14.);
+        // The kit uses this as the window's rem, not the body text size. Tailwind's rem is 16px;
+        // body text comes from `.text_sm()` (14px) on the window roots.
+        theme.font_size = px(16.);
         theme.mono_font_family = MONO.into();
         if loaded.is_ok() {
             theme.font_family = "Geist".into();

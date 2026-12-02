@@ -67,6 +67,48 @@ pub fn read<T: Send + 'static>(cx: &App, work: impl FnOnce(&Aperto) -> Result<T>
     cx.background_spawn(async move { work(&core) })
 }
 
+/// Rating lookups wait here for one of core's two search slots. Core's own queue blocks the
+/// thread it waits on, and a long store list would fill the background pool that snapshot
+/// refreshes and images also need. The newest request goes first: it is the one on screen.
+#[derive(Default)]
+struct RatingSlots {
+    searching: usize,
+    waiting: Vec<futures::channel::oneshot::Sender<()>>,
+}
+impl Global for RatingSlots {}
+
+/// The CrossOver rating for a game name; `None` when unrated or the lookup failed. Await or
+/// detach the task: dropping it during the search keeps its slot.
+pub fn rating(name: String, cx: &mut App) -> Task<Option<aperto_core::windows::rating::CrossoverRating>> {
+    let slots = cx.default_global::<RatingSlots>();
+    let turn = if slots.searching < 2 {
+        slots.searching += 1;
+        None
+    } else {
+        let (send, receive) = futures::channel::oneshot::channel();
+        slots.waiting.push(send);
+        Some(receive)
+    };
+    cx.spawn(async move |cx| {
+        if let Some(turn) = turn {
+            turn.await.ok()?;
+        }
+        let job = cx.update(|cx| read(cx, move |core| aperto_core::windows::rating::rating(core, &name)));
+        let found = job.await.ok().flatten();
+        // The slot passes to the newest waiter, or frees up.
+        cx.update(|cx| {
+            let slots = cx.default_global::<RatingSlots>();
+            while let Some(next) = slots.waiting.pop() {
+                if next.send(()).is_ok() {
+                    return;
+                }
+            }
+            slots.searching -= 1;
+        });
+        found
+    })
+}
+
 /// The copy to show for a failed task, or `None` for a cancellation.
 pub fn shown_error(error: &anyhow::Error) -> Option<String> {
     (!aperto_core::error::is_cancelled(error)).then(|| error.to_string())

@@ -14,7 +14,7 @@ use std::io::Read;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -24,9 +24,12 @@ pub struct Session {
     pub place: Option<Place>,
     /// Set by Stop: the outcome becomes `stopped`.
     pub stopped: bool,
-    /// Ends the game; called once.
-    pub stop: Option<Box<dyn FnOnce() + Send>>,
+    /// Ends the game; called on every Stop, as the first may not end it.
+    pub stop: Stop,
 }
+
+/// What Stop runs for a session.
+pub type Stop = Arc<dyn Fn() + Send + Sync>;
 
 type SessionMap = Arc<Mutex<HashMap<String, Session>>>;
 
@@ -89,7 +92,7 @@ impl Sessions {
         let stop = match map.get_mut(id) {
             Some(session) => {
                 session.stopped = true;
-                session.stop.take()
+                Some(Arc::clone(&session.stop))
             }
             None => {
                 if let Some(cancel) = self.preparing.lock().unwrap().get(id) {
@@ -128,9 +131,9 @@ impl Sessions {
             .lock()
             .unwrap()
             .values_mut()
-            .filter_map(|session| {
+            .map(|session| {
                 session.stopped = true;
-                session.stop.take()
+                Arc::clone(&session.stop)
             })
             .collect();
         for stop in stops {
@@ -153,8 +156,8 @@ pub struct StartOptions {
     pub place: Option<Place>,
     /// Replaces a 0 exit code (Sikarugir reads its status file); `None` = unknown (failed).
     pub exit_code: Option<Box<dyn FnOnce() -> Option<i32> + Send>>,
-    /// Custom stop; default SIGTERM to the child.
-    pub stop: Option<Box<dyn FnOnce(u32) + Send>>,
+    /// Custom stop, given the child's pid; default SIGTERM to the child, SIGKILL on later Stops.
+    pub stop: Option<Box<dyn Fn(u32) + Send + Sync>>,
 }
 
 /// What a session's own thread needs after `start` returned: the core is only borrowed.
@@ -193,12 +196,13 @@ impl Tracker {
 
     /// Records how a launch ended and adds its time to the game's playtime, then (with `hook`)
     /// runs the gameEnd hook.
-    fn finish(&self, launch_id: &str, outcome: Outcome, detail: String, log: String, hook: bool) {
+    /// `ended_at` equal to the launch's start credits no time.
+    fn finish(&self, launch_id: &str, ended_at: String, outcome: Outcome, detail: String, log: String, hook: bool) {
         let saved = self.store.update(|library| {
             let Some(launch) = library.launches.iter_mut().find(|launch| launch.id == launch_id) else {
                 return Ok(None);
             };
-            launch.ended_at = Some(model::now_iso());
+            launch.ended_at = Some(ended_at);
             launch.outcome = outcome;
             launch.detail = detail;
             launch.log = [launch.log.as_str(), log.as_str()]
@@ -269,8 +273,8 @@ fn record_launch(
 
 /// Sets when the game was last played and counts the play. The new launch is already in the
 /// history, so a first count from it includes this one.
-fn count_play(core: &Aperto, game_id: &str, started_at: &str) {
-    let counted = core.store.update(|library| {
+fn count_play(store: &Store, game_id: &str, started_at: &str) {
+    let counted = store.update(|library| {
         let history = library.launches.iter().filter(|launch| launch.game_id == game_id).count() as i64;
         let game = library.game_mut(game_id).ok_or_else(|| anyhow!("This game is no longer in the library."))?;
         game.last_played = Some(started_at.to_string());
@@ -354,16 +358,22 @@ pub fn start(core: &Aperto, game: &Game, options: StartOptions) -> Result<()> {
         Err(error) => {
             // The launch command runs the gameEnd hook for every failed launch, so not here.
             let detail = error.to_string();
-            tracker.finish(&launch_id, Outcome::Failed, detail.clone(), String::new(), false);
+            tracker.finish(&launch_id, model::now_iso(), Outcome::Failed, detail.clone(), String::new(), false);
             return Err(anyhow!(detail));
         }
     };
     let pid = child.id();
-    let stop: Box<dyn FnOnce() + Send> = match stop {
-        Some(stop) => Box::new(move || stop(pid)),
-        None => Box::new(move || signal(pid, libc::SIGTERM)),
+    let stop: Stop = match stop {
+        Some(stop) => Arc::new(move || stop(pid)),
+        None => {
+            // A hung game can ignore SIGTERM, so pressing Stop again kills it.
+            let asked = AtomicBool::new(false);
+            Arc::new(move || {
+                signal(pid, if asked.swap(true, Ordering::SeqCst) { libc::SIGKILL } else { libc::SIGTERM })
+            })
+        }
     };
-    core.sessions.register(&tracker, &game.id, Session { place, stopped: false, stop: Some(stop) });
+    core.sessions.register(&tracker, &game.id, Session { place, stopped: false, stop });
 
     let log = Arc::new(Mutex::new(String::new()));
     let (closed, output_closed) = mpsc::channel::<()>();
@@ -418,9 +428,9 @@ pub fn start(core: &Aperto, game: &Game, options: StartOptions) -> Result<()> {
             }
         };
         let outcome = if stopped { Outcome::Stopped } else { outcome };
-        tracker.finish(&launch_id, outcome, detail, log, true);
+        tracker.finish(&launch_id, model::now_iso(), outcome, detail, log, true);
     });
-    count_play(core, &game.id, &started_at);
+    count_play(&core.store, &game.id, &started_at);
     Ok(())
 }
 
@@ -433,7 +443,7 @@ pub struct FollowOptions {
     pub client: String,
     /// Whether a lowercased `ps -axo command=` line belongs to the game.
     pub matches: Box<dyn Fn(&str) -> bool + Send>,
-    pub stop: Box<dyn FnOnce() + Send>,
+    pub stop: Stop,
 }
 
 /// Command lines of every process, lowercased; none when `ps` fails.
@@ -452,6 +462,7 @@ fn processes() -> Vec<String> {
 ///
 /// Steam may first need to start, sign in, or update the game, so the game has three minutes to
 /// appear. A launcher often hands over to the game, so two empty checks in a row mean it closed.
+/// The play counts once the game appears; a launch it never appeared in credits no time.
 pub fn follow_steam(
     core: &Aperto,
     game: &Game,
@@ -465,8 +476,7 @@ pub fn follow_steam(
     let FollowOptions { runtime, flags, place, client, matches, stop } = options;
     let (launch_id, started_at) = record_launch(core, game, &runtime, flags, false)?;
     let tracker = Tracker::new(core);
-    core.sessions.register(&tracker, &game.id, Session { place, stopped: false, stop: Some(stop) });
-    count_play(core, &game.id, &started_at);
+    core.sessions.register(&tracker, &game.id, Session { place, stopped: false, stop });
     let game_id = game.id.clone();
     std::thread::spawn(move || {
         let stopped = || tracker.map.lock().unwrap().get(&game_id).is_none_or(|session| session.stopped);
@@ -474,6 +484,9 @@ pub fn follow_steam(
         while !stopped() {
             // Every line goes through the matcher, which may remember what it saw.
             if processes().iter().filter(|line| matches(line)).count() > 0 {
+                if !seen {
+                    count_play(&tracker.store, &game_id, &started_at);
+                }
                 seen = true;
                 misses = 0;
             } else if seen {
@@ -500,7 +513,8 @@ pub fn follow_steam(
                 ),
             )
         };
-        tracker.finish(&launch_id, outcome, detail, String::new(), true);
+        let ended_at = if seen { model::now_iso() } else { started_at };
+        tracker.finish(&launch_id, ended_at, outcome, detail, String::new(), true);
     });
     Ok(())
 }
@@ -619,6 +633,41 @@ mod tests {
         core.sessions.stop(ID);
         let launch = wait_until_finished(&core);
         assert_eq!((launch.outcome, launch.detail.as_str()), (Outcome::Stopped, "Process ended with SIGTERM."));
+
+        // A game that ignores SIGTERM ends on the second Stop.
+        let stubborn = StartOptions {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "trap '' TERM; exec sleep 30".into()],
+            ..options()
+        };
+        start(&core, &core.game(ID).unwrap(), stubborn).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        core.sessions.stop(ID);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(core.sessions.is_running(ID));
+        core.sessions.stop(ID);
+        let launch = wait_until_finished(&core);
+        assert_eq!((launch.outcome, launch.detail.as_str()), (Outcome::Stopped, "Process ended with SIGKILL."));
+
+        // Stopped before Steam started the game: no play and no time.
+        let before = core.game(ID).unwrap();
+        let steam = FollowOptions {
+            runtime: "Steam".into(),
+            flags: vec![],
+            place: None,
+            client: "Steam".into(),
+            matches: Box::new(|_| false),
+            stop: Arc::new(|| {}),
+        };
+        follow_steam(&core, &before, Command::new("/usr/bin/true"), steam).unwrap();
+        core.sessions.stop(ID);
+        let launch = wait_until_finished(&core);
+        assert_eq!((launch.outcome, model::launch_seconds(&launch)), (Outcome::Stopped, 0.0));
+        let after = core.game(ID).unwrap();
+        assert_eq!(
+            (after.plays, after.last_played, after.playtime),
+            (before.plays, before.last_played, before.playtime)
+        );
 
         // Quitting returns only once the stopped game's launch is recorded.
         start(&core, &core.game(ID).unwrap(), options()).unwrap();

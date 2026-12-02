@@ -495,6 +495,8 @@ impl Sidebar {
                             .accessibility_label(if count > 0 { format!("Tags, {count} on") } else { "Tags".into() })
                             .tooltip("Filter by tags"),
                     )
+                    // Opening focuses "Search tags", as Base UI focuses the first field.
+                    .track_focus(&self.tag_query.read(cx).focus_handle(cx))
                     .on_open_change(move |open, window, cx| {
                         if !open {
                             reset.update(cx, |input, cx| input.set_value("", window, cx));
@@ -757,7 +759,9 @@ fn row_tile(game: &model::Game, data_dir: Option<&Path>, cx: &App) -> Div {
         .items_center()
         .justify_center();
     match common::image_file(game, model::Slot::Icon, data_dir) {
-        Some(file) => tile.child(img(file).size_full().object_fit(ObjectFit::Cover)),
+        Some(file) => {
+            tile.child(img(common::thumbnail(&file, game.image(model::Slot::Icon).unwrap_or_default(), 48)).size_full())
+        }
         None => tile
             .text_size(px(10.))
             .font_weight(FontWeight::SEMIBOLD)

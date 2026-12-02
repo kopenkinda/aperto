@@ -360,7 +360,7 @@ pub fn play_with_bottle_steam(core: &Aperto, game: &Game) -> Result<()> {
             matches: Box::new(move |line| line.contains(&marker)),
             // Ends the game's Mac processes by their Windows path, as a direct run's Stop does;
             // `taskkill.exe` through Wine does nothing once Wine hangs.
-            stop: Box::new(move || match super::ps("pid=,command=") {
+            stop: std::sync::Arc::new(move || match super::ps("pid=,command=") {
                 Ok(processes) => pids(&processes, |command| command.contains(&stop_marker)).into_iter().for_each(kill),
                 Err(error) => log::warn!("Could not end the game: {error:#}"),
             }),

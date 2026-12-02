@@ -7,7 +7,7 @@ pub(crate) mod widgets;
 
 use self::accounts::AccountRow;
 use self::widgets::{TaskState, count, field, hint};
-use super::common;
+use super::common::{self, Choice, Groups, Picker};
 use super::tag_manager::TagManager;
 use crate::state::AppState;
 use aperto_core::launch::components::Component;
@@ -18,7 +18,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
@@ -105,33 +105,6 @@ pub fn open(page: Option<Page>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, cx| widgets::shell_dialog(dialog, window, cx).child(settings.clone()));
 }
 
-/// A choice in one of Settings' selects.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Choice {
-    value: SharedString,
-    label: SharedString,
-}
-
-impl Choice {
-    fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { value: value.into(), label: label.into() }
-    }
-}
-
-impl SelectItem for Choice {
-    type Value = SharedString;
-
-    fn title(&self) -> SharedString {
-        self.label.clone()
-    }
-
-    fn value(&self) -> &SharedString {
-        &self.value
-    }
-}
-
-type ChoiceSelect = Entity<SelectState<Vec<Choice>>>;
-
 /// One hook's textarea; `text` mirrors it so closing Settings can save without an App.
 struct Hook {
     event: HookEvent,
@@ -150,16 +123,14 @@ pub struct Settings {
     components: Option<Vec<Component>>,
     /// NW.js releases once "Install NW.js" fetched them; `release` picks one.
     releases: Vec<Release>,
-    release: ChoiceSelect,
+    release: Picker,
     loading_releases: bool,
     /// "Check now" is running.
     checking: bool,
     /// The last "Check now" failed, so the status must not claim everything is up to date.
     check_failed: bool,
-    place: ChoiceSelect,
-    place_items: Vec<Choice>,
-    terminal: ChoiceSelect,
-    terminal_items: Vec<Choice>,
+    place: Picker,
+    terminal: Picker,
     hooks: Vec<Hook>,
     tags: Entity<TagManager>,
     accounts: Vec<Entity<AccountRow>>,
@@ -172,10 +143,9 @@ impl Settings {
         let core = state.read(cx).core.clone();
         let task = cx.new(|_| TaskState::default());
         let library = state.read(cx).snapshot.library.clone();
-        let mut select = |cx: &mut Context<Self>| cx.new(|cx| SelectState::new(Vec::<Choice>::new(), None, window, cx));
-        let place = select(cx);
-        let terminal = select(cx);
-        let release = select(cx);
+        let place = Picker::new(window, cx);
+        let terminal = Picker::new(window, cx);
+        let release = Picker::new(window, cx);
         let hooks = HookEvent::ALL
             .into_iter()
             .map(|event| {
@@ -200,20 +170,19 @@ impl Settings {
                 cx.notify();
             }),
             cx.observe(&task, |_, _, cx| cx.notify()),
-            cx.subscribe(&place, |this, _, event: &SelectEvent<Vec<Choice>>, cx| {
+            cx.subscribe(&place.select, |this, _, event: &SelectEvent<Groups>, cx| {
                 let SelectEvent::Confirm(Some(value)) = event else { return };
-                let (app, name) =
-                    value.split_once(':').map_or((None, String::new()), |(app, name)| (Some(app), name.to_string()));
-                let bottle = (app == Some("crossover")).then(|| name.clone());
-                let wrapper = (app == Some("sikarugir")).then_some(name);
+                let place = common::place_from_key(value);
+                let name = |app| place.as_ref().filter(|place| place.app == app).map(|place| place.name.clone());
+                let (bottle, wrapper) = (name(PlaceApp::Crossover), name(PlaceApp::Sikarugir));
                 widgets::run(&this.task, cx, move |core| settings::set_default_place(core, bottle, wrapper), |_, _| {});
             }),
-            cx.subscribe(&terminal, |this, _, event: &SelectEvent<Vec<Choice>>, cx| {
+            cx.subscribe(&terminal.select, |this, _, event: &SelectEvent<Groups>, cx| {
                 let SelectEvent::Confirm(Some(value)) = event else { return };
-                let terminal = (!value.is_empty()).then(|| value.to_string());
+                let terminal = (!value.is_empty()).then(|| value.clone());
                 widgets::run(&this.task, cx, move |core| settings::set_terminal(core, terminal), |_, _| {});
             }),
-            cx.observe(&release, |_, _, cx| cx.notify()),
+            cx.observe(&release.select, |_, _, cx| cx.notify()),
         ];
         for (index, hook) in hooks.iter().enumerate() {
             subscriptions.push(cx.observe(&hook.task, |_, _, cx| cx.notify()));
@@ -238,9 +207,7 @@ impl Settings {
             checking: false,
             check_failed: false,
             place,
-            place_items: Vec::new(),
             terminal,
-            terminal_items: Vec::new(),
             hooks,
             tags,
             accounts,
@@ -304,27 +271,17 @@ impl Settings {
 
         // Windows place: "Nowhere chosen", the bottles, the wrappers.
         let current = model::runs_in(None, library);
-        let mut places: Vec<Place> = snapshot
-            .bottles
-            .iter()
-            .flatten()
-            .map(|name| Place { app: PlaceApp::Crossover, name: name.clone() })
-            .chain(snapshot.wrappers.iter().map(|name| Place { app: PlaceApp::Sikarugir, name: name.clone() }))
-            .collect();
+        let (mut bottles, mut wrappers) = (snapshot.bottles.clone().unwrap_or_default(), snapshot.wrappers.clone());
         // A default place that was deleted still shows as the value (Electron showed a blank
         // trigger, SUSPECT).
-        if let Some(current) = current.as_ref().filter(|place| !places.contains(place)) {
-            places.push(current.clone());
+        if let Some(Place { app, name }) = &current {
+            let names = if *app == PlaceApp::Crossover { &mut bottles } else { &mut wrappers };
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
         }
-        let place_value = |place: &Place| -> SharedString {
-            let app = if place.app == PlaceApp::Crossover { "crossover" } else { "sikarugir" };
-            format!("{app}:{}", place.name).into()
-        };
-        let items: Vec<Choice> = std::iter::once(Choice::new("", "Nowhere chosen"))
-            .chain(places.iter().map(|place| Choice::new(place_value(place), place.label())))
-            .collect();
-        let value = current.as_ref().map(place_value).unwrap_or_default();
-        sync_select(&self.place, &mut self.place_items, items, &value, window, cx);
+        let places = common::place_choices(Some(&bottles), &wrappers, "Nowhere chosen");
+        self.place.set(places, Some(&common::place_key(current.as_ref())), window, cx);
 
         // Terminal: "Automatic (<first installed>)", then each installed one.
         let automatic =
@@ -332,13 +289,12 @@ impl Settings {
         let items: Vec<Choice> = std::iter::once(Choice::new("", automatic))
             .chain(snapshot.terminals.iter().map(|terminal| Choice::new(terminal.id.clone(), terminal.name.clone())))
             .collect();
-        let value: SharedString = library
+        let value = library
             .terminal
             .clone()
             .filter(|id| snapshot.terminals.iter().any(|terminal| &terminal.id == id))
-            .unwrap_or_default()
-            .into();
-        sync_select(&self.terminal, &mut self.terminal_items, items, &value, window, cx);
+            .unwrap_or_default();
+        self.terminal.set(Groups::flat(items), Some(&value), window, cx);
 
         for hook in &mut self.hooks {
             let saved = library.hook(hook.event).unwrap_or_default().to_string();
@@ -507,11 +463,10 @@ impl Settings {
             let mut removed = snapshot.removed_games.clone();
             removed.sort_by(|a, b| model::compare_text(&a.name, &b.name));
             let rows = removed.into_iter().enumerate().map(|(index, game)| {
-                let thumbnail = game
-                    .artwork
-                    .as_deref()
-                    .and_then(|address| self.core.as_ref()?.store.image_path(address))
-                    .map(|path| img(path).size_full().object_fit(ObjectFit::Cover).into_any_element());
+                let thumbnail = game.artwork.as_deref().and_then(|address| {
+                    let path = self.core.as_ref()?.store.image_path(address)?;
+                    Some(img(crate::ui::common::thumbnail(&path, address, 48)).size_full().into_any_element())
+                });
                 let (restore_id, forget_id) = (game.id.clone(), game.id.clone());
                 div()
                     .flex()
@@ -788,14 +743,14 @@ impl Settings {
             vec![
                 field(
                     "Windows games",
-                    Select::new(&self.place).id("windows-place").w_full().disabled(missing),
+                    Select::new(&self.place.select).id("windows-place").w_full().disabled(missing),
                     Some(windows_hint),
                     cx,
                 ),
                 field("Coding agents", div().children(agents), Some(hint(agents_hint)), cx),
                 field(
                     "Terminal",
-                    Select::new(&self.terminal).id("terminal").w_full(),
+                    Select::new(&self.terminal.select).id("terminal").w_full(),
                     Some(hint(
                         "Opens a game's folder from its page. Automatic prefers Ghostty, iTerm, or Warp over Terminal.",
                     )),
@@ -851,23 +806,6 @@ impl Settings {
 }
 
 /// Replaces a select's items when they changed and moves it to `value`.
-fn sync_select(
-    select: &Entity<SelectState<Vec<Choice>>>,
-    current: &mut Vec<Choice>,
-    items: Vec<Choice>,
-    value: &SharedString,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if *current != items {
-        *current = items.clone();
-        select.update(cx, |select, cx| select.set_items(items, window, cx));
-    }
-    if select.read(cx).selected_value() != Some(value) {
-        select.update(cx, |select, cx| select.set_selected_value(value, window, cx));
-    }
-}
-
 impl Drop for Settings {
     /// Closing Settings may skip the blur that saves a hook (Electron SUSPECT): save it here.
     fn drop(&mut self) {

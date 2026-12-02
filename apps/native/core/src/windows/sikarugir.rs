@@ -98,7 +98,7 @@ pub fn launch_in_wrapper(core: &Aperto, game: &Game, wrapper: &str) -> Result<()
             // Ends everything in the wrapper, which only this game runs in. Killing the launcher
             // would leave its lock behind, and the wrapper would ignore the next launch.
             stop: Some(Box::new(move |_| {
-                let mut kill = Command::new(stop_launcher);
+                let mut kill = Command::new(&stop_launcher);
                 kill.arg("WSS-wineserverkill");
                 if let Err(error) = super::spawn_detached(kill) {
                     log::warn!("Could not stop the Sikarugir wrapper: {error}");

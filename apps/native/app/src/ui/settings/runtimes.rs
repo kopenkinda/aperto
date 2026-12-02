@@ -1,9 +1,9 @@
 //! Settings > Runtimes: NW.js versions, the downloads Aperto keeps for Ren'Py, RPG Maker and
 //! Epic games (spec: ui-settings.md §2.5).
 
-use super::common;
+use super::Settings;
+use super::common::{self, Choice, Groups};
 use super::widgets::{self, count};
-use super::{Choice, Settings};
 use aperto_core::launch::components::{Component, ComponentKind};
 use aperto_core::launch::nwjs;
 use aperto_core::model::{self, Kind};
@@ -105,7 +105,7 @@ impl Settings {
             );
         }
 
-        let chosen = self.release.read(cx).selected_value().cloned();
+        let chosen = self.release.select.read(cx).selected_value().cloned();
         let already =
             chosen.as_ref().is_some_and(|version| installed.iter().any(|runtime| runtime.version == version.as_str()));
         let install = if self.releases.is_empty() {
@@ -122,7 +122,7 @@ impl Settings {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(Select::new(&self.release).id("release").w(px(192.)))
+                .child(Select::new(&self.release.select).id("release").w(px(192.)))
                 .child(
                     Button::new("install-runtime")
                         .primary()
@@ -268,12 +268,7 @@ impl Settings {
                             })
                             .collect();
                         let first = items.first().map(|item| item.value.clone());
-                        this.release.update(cx, |select, cx| {
-                            select.set_items(items, window, cx);
-                            if let Some(first) = &first {
-                                select.set_selected_value(first, window, cx);
-                            }
-                        });
+                        this.release.set(Groups::flat(items), first.as_deref(), window, cx);
                         this.releases = releases;
                         cx.notify();
                     })

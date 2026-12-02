@@ -124,17 +124,21 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Scans the saved games folder; `Ok(None)` without one. Runs after a running scan finishes.
-/// STARTUP PATH: must never panic.
+/// Scans the saved games folder; `Ok(None)` without one, except that a requested scan still adds
+/// games installed outside it (a Steam install needs no games folder). Runs after a running scan
+/// finishes. STARTUP PATH: must never panic.
 pub fn scan_games_folder(core: &Aperto, requested: bool) -> Result<Option<ScanReport>> {
-    let Some(folder) = core.store.read(|library| library.games_folder.clone()) else {
+    let folder = core.store.read(|library| library.games_folder.clone());
+    if folder.is_none() && !requested {
         refresh_archives(core);
         return Ok(None);
-    };
-    let report = scan_folder(core, Path::new(&folder), ScanOptions { restore_removed: false, requested });
+    }
+    let options = ScanOptions { restore_removed: false, requested };
+    let report = scan_with(core, folder.as_deref().map(Path::new), options, installed_games);
     if let Ok(report) = &report {
         log::info!(
-            "Scanned {folder}: {} added, {} removed, {} duplicates, {} problems",
+            "Scanned {}: {} added, {} removed, {} duplicates, {} problems",
+            folder.as_deref().unwrap_or("installed games"),
             report.added.len(),
             report.removed.len(),
             report.duplicates.len(),
@@ -161,13 +165,14 @@ pub(crate) fn refresh_archives(core: &Aperto) {
 /// Scans `folder` (the games folder, or one picked with "From a folder…"), merges games installed
 /// outside it, writes new/restored games, forgets deleted ones, and records the report.
 pub fn scan_folder(core: &Aperto, folder: &Path, options: ScanOptions) -> Result<ScanReport> {
-    scan_with(core, folder, options, installed_games)
+    scan_with(core, Some(folder), options, installed_games)
 }
 
 /// [`scan_folder`] with the games installed outside it supplied, so tests leave the Mac alone.
+/// Without a folder only those games are merged.
 pub(crate) fn scan_with(
     core: &Aperto,
-    folder: &Path,
+    folder: Option<&Path>,
     options: ScanOptions,
     installed: fn() -> Vec<Candidate>,
 ) -> Result<ScanReport> {
@@ -189,14 +194,14 @@ pub(crate) fn scan_with(
 /// that is already known (same name, folder version, and game data) is reported and ignored.
 fn discover(
     core: &Aperto,
-    folder: &Path,
+    folder: Option<&Path>,
     options: ScanOptions,
     installed: fn() -> Vec<Candidate>,
 ) -> Result<ScanReport> {
-    let (mut found, problems) = find_games(folder)?;
+    let (mut found, problems) = folder.map(find_games).transpose()?.unwrap_or_default();
     // Apps and Steam installs, on the Mac and in CrossOver bottles, wherever the games folder is.
     found.extend(installed());
-    let scan_root = text(&fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()));
+    let scan_root = folder.map(|folder| text(&fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())));
     let library = core.library();
     let mut known = HashMap::new();
     for game in &library.games {
@@ -227,14 +232,17 @@ fn discover(
         }
         // Games installed outside the games folder, by Steam or as apps, have their own names;
         // their folders carry no versions.
-        let name = if candidate.steam.is_some() || candidate.steam_app_id.is_some() || !within(&folder, &scan_root) {
-            candidate.name.clone()
-        } else {
-            let base = match candidate.name.as_str() {
-                "" => candidate.folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                name => name.to_string(),
-            };
-            names::versioned_name(&base, &candidate.folder, Path::new(&scan_root))
+        let name = match scan_root.as_deref() {
+            Some(scan_root)
+                if candidate.steam.is_none() && candidate.steam_app_id.is_none() && within(&folder, scan_root) =>
+            {
+                let base = match candidate.name.as_str() {
+                    "" => candidate.folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    name => name.to_string(),
+                };
+                names::versioned_name(&base, &candidate.folder, Path::new(scan_root))
+            }
+            _ => candidate.name.clone(),
         };
         let game = new_game(candidate, name, latest.clone());
         known.insert(key, (game.id.clone(), game.name.clone()));
@@ -266,7 +274,7 @@ fn discover(
         })?;
     }
     Ok(ScanReport {
-        folder: text(folder),
+        folder: folder.map(text).unwrap_or_default(),
         finished_at: model::now_iso(),
         requested: options.requested,
         added: added
@@ -523,7 +531,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn scan(core: &Aperto, folder: &Path) -> ScanReport {
-        scan_with(core, folder, ScanOptions { restore_removed: false, requested: false }, none).unwrap()
+        scan_with(core, Some(folder), ScanOptions { restore_removed: false, requested: false }, none).unwrap()
     }
 
     fn names(core: &Aperto) -> Vec<String> {
@@ -577,7 +585,7 @@ pub(crate) mod tests {
                 steam_app_id: None,
             }]
         }
-        scan_with(&core, &shelf, ScanOptions::default(), factorio).unwrap();
+        scan_with(&core, Some(&shelf), ScanOptions::default(), factorio).unwrap();
         assert_eq!(names(&core), ["Factorio: Space Age"]);
     }
 
@@ -607,7 +615,7 @@ pub(crate) mod tests {
         fs::rename(&shelf, base.join("unplugged")).unwrap();
         let options = ScanOptions::default();
         assert!(
-            scan_with(&core, &shelf, options, none)
+            scan_with(&core, Some(&shelf), options, none)
                 .unwrap_err()
                 .to_string()
                 .contains("could not find the games folder")

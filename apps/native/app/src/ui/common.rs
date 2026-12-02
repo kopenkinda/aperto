@@ -264,12 +264,42 @@ pub fn image_file(game: &Game, slot: Slot, data_dir: Option<&Path>) -> Option<Pa
 /// stretched result stays smooth. `sigma` is in the 64px canvas; the image is drawn at 125%.
 /// Build it once per image address, not per frame.
 pub fn blurred(file: &Path, address: &str, sigma: f32) -> Arc<Image> {
-    let href = file.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    svg_image(
+        64,
+        address,
+        &format!(
+            r#"<filter id="b" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{sigma}"/></filter><image href="{}" x="-8" y="-8" width="80" height="80" preserveAspectRatio="xMidYMid slice" filter="url(#b)"/>"#,
+            svg_href(file)
+        ),
+    )
+}
+
+/// A small square copy of an image, cropped to fill (list tiles, thumbnails). GPUI keeps every
+/// decoded image for the session, and a display file can be 900 px; this keeps only `pixels`
+/// square (twice the tile's size, for Retina).
+pub fn thumbnail(file: &Path, address: &str, pixels: u32) -> Arc<Image> {
+    svg_image(
+        pixels,
+        address,
+        &format!(
+            r#"<image href="{}" width="{pixels}" height="{pixels}" preserveAspectRatio="xMidYMid slice"/>"#,
+            svg_href(file)
+        ),
+    )
+}
+
+/// An SVG image of `pixels` square; the address goes in a comment, since a display file keeps
+/// its name when the image changes.
+fn svg_image(pixels: u32, address: &str, body: &str) -> Arc<Image> {
     let version = address.replace("--", "");
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><!-- {version} --><filter id="b" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{sigma}"/></filter><image href="{href}" x="-8" y="-8" width="80" height="80" preserveAspectRatio="xMidYMid slice" filter="url(#b)"/></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{pixels}" height="{pixels}"><!-- {version} -->{body}</svg>"#
     );
     Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+}
+
+fn svg_href(file: &Path) -> String {
+    file.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }
 
 /// The width `text` takes in the UI font at `size` and `weight` (to fit chips on one line).

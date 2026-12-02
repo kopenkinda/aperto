@@ -383,7 +383,7 @@ mod tests {
     /// "From a folder…" without the games installed on this Mac.
     fn import(core: &Aperto, folder: &Path) -> model::Game {
         let options = ScanOptions { restore_removed: true, requested: true };
-        scan::scan_with(core, folder, options, scan::tests::none).unwrap();
+        scan::scan_with(core, Some(folder), options, scan::tests::none).unwrap();
         core.library().listed().next().unwrap().clone()
     }
 

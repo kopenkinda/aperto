@@ -89,10 +89,11 @@ pub struct GamePage {
     pub sidebar: Option<WeakEntity<Sidebar>>,
     /// The game this page's state belongs to.
     game_id: Option<String>,
-    /// Page tasks and saves in flight (Electron `useTask`'s busy).
-    busy: usize,
+    /// The game of each page task and save in flight. Electron keys the page by game, so only
+    /// the shown game's tasks make it busy, and only they report errors or follow up.
+    tasks: Vec<Option<String>>,
     error: Option<String>,
-    queue: VecDeque<Work>,
+    queue: VecDeque<(Option<String>, Work)>,
     saving: bool,
     pending: Pending,
     name: Entity<InputState>,
@@ -168,7 +169,7 @@ impl GamePage {
             cx.subscribe_in(&artwork_url, window, |this, _, event: &InputEvent, window, cx| {
                 // The Electron dialog is a form: Return downloads.
                 if let InputEvent::PressEnter { .. } = event
-                    && this.busy == 0
+                    && !this.busy()
                 {
                     this.download_artwork(this.artwork_slot, window, cx);
                 }
@@ -207,7 +208,7 @@ impl GamePage {
             state,
             sidebar: None,
             game_id: None,
-            busy: 0,
+            tasks: Vec::new(),
             error: None,
             queue: VecDeque::new(),
             saving: false,
@@ -368,9 +369,12 @@ impl GamePage {
                     (old.id.clone(), aperto_core::library::GameChanges { flags: Some(text), ..Default::default() });
                 self.save(window, cx, move |core| aperto_core::library::update_game(core, &id, changes));
             }
-            // GPUI keeps a decoded image until it is removed; the banner is up to 2400 px wide.
-            if let Some(file) = common::image_file(&old, Slot::Banner, self.data_dir(cx).as_deref()) {
-                cx.remove_asset::<ImgResourceLoader>(&Resource::Path(file.into()));
+            // GPUI keeps a decoded image until it is removed; the banner is up to 2400 px wide
+            // and the icon 900 px (lists show small thumbnails instead).
+            for slot in [Slot::Banner, Slot::Icon] {
+                if let Some(file) = common::image_file(&old, slot, self.data_dir(cx).as_deref()) {
+                    cx.remove_asset::<ImgResourceLoader>(&Resource::Path(file.into()));
+                }
             }
         }
         self.game_id = Some(game.id.clone());
@@ -413,12 +417,19 @@ impl GamePage {
         }
         // Games that run through CrossOver show how well CodeWeavers rates them.
         if game.steam.is_some() || game.kind() == Kind::Windows {
-            let name = game.name.clone();
-            self.lookup(
-                cx,
-                move |core| aperto_core::windows::rating::rating(core, &name),
-                |this, rating| this.rating = rating,
-            );
+            let job = super::settings::widgets::rating(game.name.clone(), cx);
+            let id = game.id.clone();
+            cx.spawn(async move |this, cx| {
+                let rating = job.await;
+                this.update(cx, |this, cx| {
+                    if this.game_id.as_deref() == Some(id.as_str()) {
+                        this.rating = rating;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
         }
         if let Some((id, mode)) = self.pending_delete.take()
             && id == game.id
@@ -484,14 +495,17 @@ impl GamePage {
         work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<T> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        let id = self.game_id.clone();
         let task = self.state.update(cx, |state, cx| state.command(cx, work));
-        self.busy += 1;
+        self.tasks.push(id.clone());
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
-                this.busy -= 1;
+                if !this.finish(&id) {
+                    return;
+                }
                 match result {
                     Ok(value) => done(this, value, window, cx),
                     Err(error) if !aperto_core::error::is_cancelled(&error) => this.error = Some(error.to_string()),
@@ -520,34 +534,47 @@ impl GamePage {
         cx: &mut Context<Self>,
         work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<()> + Send + 'static,
     ) {
-        self.queue.push_back(Box::new(work));
+        self.queue.push_back((self.game_id.clone(), Box::new(work)));
         self.next_save(window, cx);
+    }
+
+    /// Whether a task of the shown game is in flight.
+    fn busy(&self) -> bool {
+        self.tasks.contains(&self.game_id)
+    }
+
+    /// Ends a task of game `id`; true when that game is still shown.
+    fn finish(&mut self, id: &Option<String>) -> bool {
+        if let Some(index) = self.tasks.iter().position(|task| task == id) {
+            self.tasks.swap_remove(index);
+        }
+        self.game_id == *id
     }
 
     fn next_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving {
             return;
         }
-        let Some(work) = self.queue.pop_front() else { return };
-        let id = self.game_id.clone();
+        let Some((id, work)) = self.queue.pop_front() else { return };
         let task = self.state.update(cx, |state, cx| state.command(cx, work));
         self.saving = true;
-        self.busy += 1;
-        self.error = None;
+        self.tasks.push(id.clone());
+        if self.game_id == id {
+            self.error = None;
+        }
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.saving = false;
-                this.busy -= 1;
-                if let Err(error) = result {
+                if this.finish(&id)
+                    && let Err(error) = result
+                {
                     if !aperto_core::error::is_cancelled(&error) {
                         this.error = Some(error.to_string());
                     }
                     // The controls show the saved values again.
-                    if this.game_id == id {
-                        this.pending = Pending::default();
-                        this.sync(window, cx);
-                    }
+                    this.pending = Pending::default();
+                    this.sync(window, cx);
                 }
                 this.next_save(window, cx);
                 cx.notify();

@@ -265,7 +265,7 @@ impl GamePage {
         let state = self.state.read(cx);
         let snapshot = &state.snapshot;
         let running = snapshot.is_running(&game.id);
-        let busy = self.busy > 0;
+        let busy = self.busy();
         let kind = game.kind();
         let nwjs = kind == Kind::Nwjs;
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -429,7 +429,7 @@ impl GamePage {
         }
         let theme = cx.theme();
         let running = self.state.read(cx).snapshot.is_running(&game.id);
-        let busy = self.busy > 0;
+        let busy = self.busy();
         let list = match &self.plugins {
             Plugins::Loaded(list) => Some(list.clone()),
             _ => None,

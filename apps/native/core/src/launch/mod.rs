@@ -243,7 +243,7 @@ fn start_mac_steam(core: &Aperto, game: &Game, app_id: &str) -> Result<()> {
             place: None,
             client: "Steam".into(),
             matches: Box::new(move |line| line.contains(&marker)),
-            stop: Box::new(move || end_app(&contents)),
+            stop: std::sync::Arc::new(move || end_app(&contents)),
         },
     )
 }

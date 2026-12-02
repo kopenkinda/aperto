@@ -31,7 +31,7 @@ impl GamePage {
             let this_ref = this.read(cx);
             let Some(game) = this_ref.game(cx) else { return dialog };
             let slot = this_ref.artwork_slot;
-            let busy = this_ref.busy > 0;
+            let busy = this_ref.busy();
             let url = this_ref.artwork_url.read(cx).value().trim().to_string();
             let custom = match slot {
                 Slot::Banner => game.banner.is_some(),
@@ -155,7 +155,7 @@ impl GamePage {
             let Some(this) = page.upgrade() else { return dialog };
             let this_ref = this.read(cx);
             let Some(game) = this_ref.game(cx) else { return dialog };
-            let busy = this_ref.busy > 0;
+            let busy = this_ref.busy();
             let mode = this_ref.confirm;
             let steam = model::steam_app(game).is_some();
             let trash = mode == DeleteMode::Trash;
@@ -242,7 +242,7 @@ impl GamePage {
     pub(super) fn open_restore_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
-            let busy = page.upgrade().is_some_and(|this| this.read(cx).busy > 0);
+            let busy = page.upgrade().is_some_and(|this| this.read(cx).busy());
             let restore = page.clone();
             dialog
                 .w(px(384.))

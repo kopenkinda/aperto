@@ -8,7 +8,7 @@ use crate::theme::palette;
 use aperto_core::accounts::AccountState;
 use aperto_core::model::{self, StoreSite};
 use aperto_core::stores::{self, OwnedGame, Platform};
-use aperto_core::windows::rating::{self, CrossoverRating};
+use aperto_core::windows::rating::CrossoverRating;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -54,12 +54,15 @@ impl AddGames {
         let state = AppState::global(cx);
         let snapshot = state.read(cx).snapshot.clone();
         let shown = model::shown_stores(&snapshot.library);
+        // Only a store the user chose is remembered; the fallback is worked out again next time.
+        if store.is_some() {
+            cx.default_global::<LastStore>().0 = store;
+        }
         let last = cx.default_global::<LastStore>().0.filter(|store| shown.contains(store));
         let store = store
             .or(last)
             .or_else(|| shown.iter().copied().find(|store| snapshot.account(*store).is_signed_in()))
             .unwrap_or(StoreSite::Steam);
-        cx.default_global::<LastStore>().0 = Some(store);
         let task = cx.new(|_| TaskState::default());
         let query = cx.new(|cx| InputState::new(window, cx));
         let accounts =
@@ -183,11 +186,10 @@ impl AddGames {
             return rating.clone();
         }
         self.ratings.insert(title.to_string(), None);
-        let name = title.to_string();
-        let job = widgets::read(cx, move |core| rating::rating(core, &name));
+        let job = widgets::rating(title.to_string(), cx);
         let title = title.to_string();
         cx.spawn(async move |this, cx| {
-            let found = job.await.ok().flatten();
+            let found = job.await;
             this.update(cx, |this, cx| {
                 this.ratings.insert(title, found);
                 cx.notify();
