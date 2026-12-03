@@ -15,6 +15,10 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 
+/// Room a tag's menu needs below the pointer: the menu (195 in Electron), its 4px offset and the
+/// window margin.
+const MENU_HEIGHT: Pixels = px(210.);
+
 pub struct TagManager {
     pub state: Entity<AppState>,
     /// Renames, colors, blocks and deletes. Their errors show above the tag list, beside what
@@ -26,6 +30,8 @@ pub struct TagManager {
     /// The tag whose menu is open, and whether it asks to confirm deleting.
     menu: Option<String>,
     confirming: bool,
+    /// The menu opens above its row, for want of room below.
+    menu_above: bool,
     /// Find tags or Re-add tags is running (`refilling` tells which).
     tagging: bool,
     refilling: bool,
@@ -66,6 +72,7 @@ impl TagManager {
             rename,
             menu: None,
             confirming: false,
+            menu_above: false,
             tagging: false,
             refilling: false,
             report: None,
@@ -154,7 +161,9 @@ impl TagManager {
         let menu = {
             let (tag, weak) = (tag.to_string(), weak.clone());
             Popover::new(("tag-menu", index))
-                .anchor(Anchor::TopRight)
+                // The kit's popover clamps rather than flips, so a row near the bottom opens its
+                // menu above, as Electron's does for want of room.
+                .anchor(if self.menu_above { Anchor::BottomRight } else { Anchor::TopRight })
                 .w(px(240.))
                 .open(open)
                 // Opening focuses the Tag name field, so typing a name and Return renames.
@@ -172,7 +181,9 @@ impl TagManager {
                         .xsmall()
                         .icon(Hugeicon::MoreHorizontal)
                         .accessibility_label(format!("Edit {tag}"))
-                        .tooltip(format!("Rename, recolor, block, or delete {tag}")),
+                        .tooltip(format!("Rename, recolor, block, or delete {tag}"))
+                        // Electron's open trigger is the hovered ghost fill, `muted/50`.
+                        .when(open, |button| button.bg(theme.muted.opacity(0.5))),
                 )
                 .content(move |_, _, cx| {
                     weak.upgrade()
@@ -189,6 +200,11 @@ impl TagManager {
             .px_2()
             .py_1()
             .hover(|style| style.bg(theme.accent.opacity(0.5)))
+            // Where the menu will open is decided on the press, before the click opens it.
+            // (in the capture phase: the trigger stops the press from bubbling).
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, _| {
+                this.menu_above = event.position.y + MENU_HEIGHT > window.viewport_size().height;
+            }))
             .child(common::tag_dot(color, cx).size(px(10.)))
             .child(div().flex_1().min_w_0().truncate().child(tag.to_string()))
             .child(div().type_xs().text_color(theme.muted_foreground).child(count(n, "game", "games")))
@@ -217,21 +233,30 @@ impl TagManager {
             std::iter::once(None).chain(TagColor::ALL.into_iter().map(Some)).enumerate().map(|(index, option)| {
                 let name = option.map_or("No color", |color| color.as_str());
                 let (weak, tag) = (weak.clone(), tag.to_string());
+                // Electron's `ring-2 ring-offset-2`: a 2px ring 2px outside the 24px swatch,
+                // `foreground/60` when chosen and `foreground/20` on hover.
+                let ring = div()
+                    .absolute()
+                    .top(px(-4.))
+                    .left(px(-4.))
+                    .size(px(32.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if option == color { theme.foreground.opacity(0.6) } else { theme.transparent })
+                    .when(option != color, |ring| {
+                        ring.group_hover("tag-color", |style| style.border_color(theme.foreground.opacity(0.2)))
+                    });
                 div()
                     .id(("tag-color", index))
+                    .group("tag-color")
+                    .relative()
                     .size_6()
                     .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .border_2()
-                    .border_color(if option == color {
-                        theme.foreground.opacity(0.6)
-                    } else {
-                        gpui_kit::transparent_black()
-                    })
-                    .hover(|style| style.bg(theme.foreground.opacity(0.1)))
                     .cursor_pointer()
+                    .child(ring)
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx))
                     .child(common::tag_dot(option, cx).size_4())
                     .on_click(move |_, _, cx| {
