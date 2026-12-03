@@ -283,7 +283,7 @@ impl AccountRow {
         // Five no-break spaces leave room for the 2px gap, the 12px icon and its own space.
         let (before, gap) = ("Make a key on ", "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}");
         let text = format!(
-            "{before}{link}{gap} with “Generate new API key”, then paste it here to download the games you own. It is kept in the Keychain."
+            "{before}{link}{gap} with “Generate new API key”, then paste it here to download the games you own. It is kept on this Mac, readable only by your account."
         );
         let range = before.len()..before.len() + link.len();
         let icon_at = range.end;

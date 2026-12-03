@@ -4,9 +4,10 @@
 //! after sign-in and sign-out, and whenever a store request is refused (401/403, invalid key,
 //! failed refresh). library.json's `*User` names are only read once, for migration.
 //!
-//! Credentials live in the macOS Keychain (service `Aperto`, account = store wire name). With any
-//! other data folder than the real one (`APERTO_DATA_DIR`, test temp folders) they live in
-//! `<data>/dev-credentials/<store>` instead, so development never touches the user's Keychain.
+//! Credentials live in `<data>/credentials/<store>`, readable only by the user (mode 0600), like
+//! Legendary's Epic sign-in. Not the Keychain: a self-signed build has no Apple Team ID, so the
+//! Keychain trusts each build by its hash and asks for the password after every update. Items an
+//! earlier build kept in the Keychain (service `Aperto`) move to files once, at startup.
 //!
 //! What each store keeps as its credential:
 //! - itch.io: the API key. GOG: the refresh token.
@@ -25,7 +26,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Keychain service name for every Aperto credential.
+/// Keychain service earlier builds kept credentials under.
 pub const KEYCHAIN_SERVICE: &str = "Aperto";
 
 /// What the UI shows for a store account.
@@ -60,23 +61,23 @@ impl AccountState {
 pub struct Accounts {
     /// Each store's state and its generation (see [`Accounts::generation`]).
     states: Mutex<HashMap<StoreSite, (AccountState, u64)>>,
-    /// `None`: the Keychain. `Some(dir)`: one file per store (development).
-    file_store: Option<PathBuf>,
+    /// One file per store.
+    dir: PathBuf,
+    /// The real data folder: earlier builds' Keychain items move from there. Never in development.
+    keychain: bool,
     notifier: Notifier,
 }
 
 impl Accounts {
     /// Every store starts `Checking` until [`verify_all`] runs.
     pub fn new(data_dir: &Path, notifier: Notifier) -> Self {
-        // Any data folder but the real one (APERTO_DATA_DIR, test temp folders) keeps its
-        // credentials beside it, so development and tests never touch the user's Keychain.
         let real = crate::store::home().join("Library/Application Support/Aperto");
-        let development = cfg!(test) || data_dir != real;
         Self {
             states: Mutex::new(
                 StoreSite::ACCOUNTS.into_iter().map(|store| (store, (AccountState::Checking, 0))).collect(),
             ),
-            file_store: development.then(|| data_dir.join("dev-credentials")),
+            dir: data_dir.join("credentials"),
+            keychain: !cfg!(test) && data_dir == real,
             notifier,
         }
     }
@@ -134,43 +135,54 @@ impl Accounts {
 
     /// The stored credential, if any.
     pub fn credential(&self, store: StoreSite) -> Result<Option<String>> {
-        match &self.file_store {
-            Some(dir) => match std::fs::read_to_string(dir.join(store.as_str())) {
-                Ok(text) => Ok(Some(text)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error.into()),
-            },
-            None => match security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, store.as_str()) {
-                Ok(bytes) => Ok(Some(String::from_utf8(bytes).context("The Keychain item is not text.")?)),
-                Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
-                Err(error) => Err(error).context("The Keychain could not be read."),
-            },
+        match std::fs::read_to_string(self.dir.join(store.as_str())) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).context("Aperto could not read the sign-in."),
         }
     }
 
     /// Stores (`Some`) or deletes (`None`) a store's credential.
     pub fn set_credential(&self, store: StoreSite, secret: Option<&str>) -> Result<()> {
-        match (&self.file_store, secret) {
-            (Some(dir), Some(secret)) => {
-                std::fs::create_dir_all(dir)?;
-                crate::store::atomic_write(&dir.join(store.as_str()), secret.as_bytes(), 0o600, None)
+        let file = self.dir.join(store.as_str());
+        match secret {
+            Some(secret) => {
+                std::fs::create_dir_all(&self.dir)?;
+                std::fs::set_permissions(&self.dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+                crate::store::atomic_write(&file, secret.as_bytes(), 0o600, None)
             }
-            (Some(dir), None) => match std::fs::remove_file(dir.join(store.as_str())) {
+            None => match std::fs::remove_file(file) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
                 _ => Ok(()),
             },
-            (None, Some(secret)) => {
-                security_framework::passwords::set_generic_password(KEYCHAIN_SERVICE, store.as_str(), secret.as_bytes())
-                    .context("The Keychain is not available to keep the key safe.")
+        }
+    }
+
+    /// Moves the credentials earlier builds kept in the Keychain to files, once. macOS may ask for
+    /// the Keychain password one last time; a refusal leaves that store signed out.
+    fn move_from_keychain(&self) {
+        let done = self.dir.join(".moved-from-keychain");
+        if !self.keychain || done.exists() {
+            return;
+        }
+        use security_framework::passwords::{delete_generic_password, get_generic_password};
+        for store in StoreSite::ACCOUNTS {
+            if !matches!(self.credential(store), Ok(None)) {
+                continue;
             }
-            (None, None) => {
-                match security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, store.as_str()) {
-                    Err(error) if error.code() != ERR_SEC_ITEM_NOT_FOUND => {
-                        Err(error).context("The Keychain could not be changed.")
+            match get_generic_password(KEYCHAIN_SERVICE, store.as_str()) {
+                Ok(bytes) => match String::from_utf8(bytes).map(|secret| self.set_credential(store, Some(&secret))) {
+                    Ok(Ok(())) => {
+                        let _ = delete_generic_password(KEYCHAIN_SERVICE, store.as_str());
                     }
-                    _ => Ok(()),
-                }
+                    _ => log::warn!("Could not move the {} sign-in out of the Keychain", store.as_str()),
+                },
+                Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => {}
+                Err(error) => log::warn!("Could not read the {} sign-in from the Keychain: {error}", store.as_str()),
             }
+        }
+        if std::fs::create_dir_all(&self.dir).is_ok() {
+            let _ = std::fs::write(done, "");
         }
     }
 
@@ -388,6 +400,7 @@ pub(crate) fn refused(core: &Aperto, store: StoreSite, generation: u64) {
 /// Startup: imports Electron secrets once (see [`import_electron_secrets`]), then verifies every
 /// store. Runs in the background. STARTUP PATH: never panics.
 pub fn verify_all(core: &Aperto) -> Result<()> {
+    core.accounts.move_from_keychain();
     if let Err(error) = import_electron_secrets(core) {
         log::warn!("Could not import the Electron app's sign-ins: {error:#}");
     }
@@ -534,16 +547,16 @@ mod tests {
     }
 
     #[test]
-    fn credentials_stay_in_the_data_folder_during_development() {
+    fn credentials_are_private_files_in_the_data_folder() {
+        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
-        let accounts = Accounts {
-            states: Mutex::new(HashMap::new()),
-            file_store: Some(dir.path().join("dev-credentials")),
-            notifier: Notifier::default(),
-        };
+        let accounts = Accounts::new(dir.path(), Notifier::default());
         assert_eq!(accounts.credential(StoreSite::Itch).unwrap(), None);
         accounts.set_credential(StoreSite::Itch, Some("key")).unwrap();
         assert_eq!(accounts.credential(StoreSite::Itch).unwrap().as_deref(), Some("key"));
+        let mode = |path: PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(dir.path().join("credentials/itch")), 0o600);
+        assert_eq!(mode(dir.path().join("credentials")), 0o700);
         accounts.set_credential(StoreSite::Itch, None).unwrap();
         accounts.set_credential(StoreSite::Itch, None).unwrap();
         assert_eq!(accounts.credential(StoreSite::Itch).unwrap(), None);

@@ -679,7 +679,7 @@ impl StoreSite {
         }
     }
 
-    /// Wire name, also the Keychain account name.
+    /// Wire name, also the credential file name.
     pub fn as_str(self) -> &'static str {
         match self {
             StoreSite::Steam => "steam",
