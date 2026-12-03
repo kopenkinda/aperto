@@ -76,45 +76,6 @@ fn heading(title: &'static str, aside: Option<String>, cx: &App) -> Div {
     )
 }
 
-/// Electron's `Switch`: 32 x 18.4 with a 16px thumb, `primary` with a dark thumb when on, white
-/// at 12% with a white thumb when off. The kit's is 36 x 20 with one thumb color.
-/// `disabled:opacity-50` fades the switch as one layer over `surface`; GPUI fades each fill on its
-/// own, so the faded thumb is mixed with the surface instead.
-fn switch(
-    id: impl Into<ElementId>,
-    checked: bool,
-    disabled: bool,
-    surface: Hsla,
-    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> gpui_kit::base::Switch {
-    let theme = cx.theme();
-    let (track, thumb) = if checked {
-        (theme.primary, theme.primary_foreground)
-    } else {
-        (tokens::input().opacity(0.8), theme.foreground)
-    };
-    let (track, thumb) =
-        if disabled { (track.opacity(0.5), surface.blend(thumb.opacity(0.5))) } else { (track, thumb) };
-    let ring = theme.ring;
-    gpui_kit::base::Switch::new(id)
-        .checked(checked)
-        .disabled(disabled)
-        .on_change(move |on, _, window, cx| on_change(&on, window, cx))
-        .flex_shrink_0()
-        .w(px(32.))
-        .h(px(18.4))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .border_1()
-        .border_color(transparent_black())
-        .bg(track)
-        .when(!disabled, |this| this.cursor_pointer())
-        .focus_visible(move |style| style.border_color(ring))
-        .child(div().size_4().ml(px(if checked { 14. } else { 0. })).rounded_full().bg(thumb))
-}
-
 /// What the flags field's grip drags.
 struct FlagsGrip;
 
@@ -443,7 +404,7 @@ impl GamePage {
                     let on = self.pending.high_resolution.unwrap_or(game.high_resolution == Some(true));
                     rows.push(common::field(
                         "High resolution",
-                        common::switch_row(switch(
+                        common::switch_row(common::switch(
                             "game-high-resolution",
                             on,
                             running,
@@ -476,7 +437,7 @@ impl GamePage {
             let on = self.pending.sandbox.unwrap_or(game.sandbox_on());
             rows.push(common::field(
                 "Protection",
-                common::switch_row(switch(
+                common::switch_row(common::switch(
                     "game-sandbox",
                     on,
                     running,
@@ -494,7 +455,7 @@ impl GamePage {
             let choice = model::chosen_option(option, &text);
             let hint: SharedString = if choice.is_none() { custom.clone().into() } else { option.hint.into() };
             let control = if option.id == model::NWJS_SOFTWARE.id {
-                common::switch_row(switch(
+                common::switch_row(common::switch(
                     "game-option-nwjs-software",
                     choice != Some(0),
                     running,
@@ -593,7 +554,7 @@ impl GamePage {
                 vec![
                     common::field(
                         "Cheat menu",
-                        common::switch_row(switch("game-cheat-menu", list.cheat_menu, busy || running || conflict, card, cx.listener(
+                        common::switch_row(common::switch("game-cheat-menu", list.cheat_menu, busy || running || conflict, card, cx.listener(
                             move |this, on: &bool, window, cx| {
                                 let Some(id) = this.game_id.clone() else { return };
                                 let (hash, on) = (hash.clone(), *on);
@@ -605,7 +566,7 @@ impl GamePage {
                     ),
                     common::field(
                         "getPixel fix",
-                        common::switch_row(switch("game-pixel-fix", pixel_fix, running || conflict, card, cx.listener(
+                        common::switch_row(common::switch("game-pixel-fix", pixel_fix, running || conflict, card, cx.listener(
                             |this, on: &bool, window, cx| {
                                 let Some(id) = this.game_id.clone() else { return };
                                 let on = *on;
@@ -649,7 +610,7 @@ impl GamePage {
                             })),
                     )
                     .child(
-                        switch(
+                        common::switch(
                             ("plugin", index),
                             enabled,
                             busy || running || conflict || plugin.name.is_empty() || (plugin.missing && !enabled),

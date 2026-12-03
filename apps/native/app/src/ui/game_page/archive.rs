@@ -284,7 +284,7 @@ impl GamePage {
         let title = format!("Unarchive {}", name.unwrap_or_default());
         window.open_dialog(cx, move |dialog, _, cx| {
             let (submit, archive) = (page.clone(), archive.clone());
-            super::dialogs::framed(dialog, title.clone(), cx)
+            common::dialog(dialog, title.clone(), cx)
                 .child(
                     div()
                         .flex()

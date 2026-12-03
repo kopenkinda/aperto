@@ -23,14 +23,7 @@ pub fn open(store: Option<StoreSite>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| AddGames::new(store, window, cx));
     let focus = view.read(cx).focus.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
-        // 896 by 85vh (at most 720) inside a 1px border: Electron's edge is a ring outside its box.
-        let height = (window.viewport_size().height * 0.85).min(px(720.)) + px(2.);
-        widgets::shell_dialog(dialog, window, cx)
-            .centered()
-            .close_button(false)
-            .w(px(898.))
-            .h(height)
-            .child(view.clone())
+        widgets::shell_dialog(dialog, window, cx).close_button(false).child(view.clone())
     });
     // The dialog itself takes focus, as Electron's does after a click: otherwise the kit focuses
     // the first button and rings it ("Sign in to Steam").

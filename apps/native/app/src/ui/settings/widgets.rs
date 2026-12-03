@@ -365,36 +365,6 @@ pub fn shell_dialog(dialog: Dialog, window: &Window, cx: &App) -> Dialog {
     dialog.centered().w(px(898.)).h(height + px(2.)).p_0().rounded(px(14.)).bg(cx.theme().popover)
 }
 
-/// Electron's `Switch` (32 by 18.4, a 16px thumb), which the kit's 36 by 20 one cannot be sized
-/// to: `primary` with a `primary-foreground` thumb when on, `input/80` with a `foreground` thumb
-/// when off.
-pub fn switch(
-    id: impl Into<ElementId>,
-    checked: bool,
-    label: impl Into<SharedString>,
-    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let (track, thumb) =
-        if checked { (theme.primary, theme.primary_foreground) } else { (theme.switch, theme.foreground) };
-    gpui_kit::base::Switch::new(id)
-        .checked(checked)
-        .accessibility_label(label)
-        .on_change(move |on, _, window, cx| on_change(on, window, cx))
-        .w(px(32.))
-        .h(px(18.4))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .rounded_full()
-        .border_1()
-        .border_color(theme.transparent)
-        .bg(track)
-        .cursor_pointer()
-        .child(div().size_4().rounded_full().bg(thumb).when(checked, |thumb| thumb.ml(px(14.))))
-}
-
 /// "5 minutes ago", "yesterday" (Intl.RelativeTimeFormat "en", numeric auto), for ISO `time`.
 pub fn ago(time: &str, now_ms: i64) -> Option<String> {
     let then = aperto_core::model::parse_iso(time)?;

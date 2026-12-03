@@ -664,18 +664,28 @@ impl Settings {
                 ),
                 field(
                     "Adult sexual content",
-                    div().mt(px(6.)).flex().child(widgets::switch(
-                        "adult-content",
-                        adult,
-                        "Adult sexual content",
-                        {
-                            let task = self.task.clone();
-                            move |on, _, cx| {
-                                widgets::run(&task, cx, move |core| settings::set_adult_content(core, on), |_, _| {})
-                            }
-                        },
-                        cx,
-                    )),
+                    div().mt(px(6.)).flex().child(
+                        common::switch(
+                            "adult-content",
+                            adult,
+                            false,
+                            cx.theme().popover,
+                            {
+                                let task = self.task.clone();
+                                move |on, _, cx| {
+                                    let on = *on;
+                                    widgets::run(
+                                        &task,
+                                        cx,
+                                        move |core| settings::set_adult_content(core, on),
+                                        |_, _| {},
+                                    )
+                                }
+                            },
+                            cx,
+                        )
+                        .accessibility_label("Adult sexual content"),
+                    ),
                     Some(hint("Shows F95zone and DLsite links, and checks F95zone for game updates.")),
                     cx,
                 ),

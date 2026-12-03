@@ -101,6 +101,45 @@ pub fn switch_row(switch: impl IntoElement) -> Div {
     div().min_h(px(32.)).flex().items_center().child(switch)
 }
 
+/// Electron's `Switch`: 32 x 18.4 with a 16px thumb, `primary` with a dark thumb when on, white
+/// at 12% with a white thumb when off. The kit's is 36 x 20 with one thumb color.
+/// `disabled:opacity-50` fades the switch as one layer over `surface`; GPUI fades each fill on its
+/// own, so the faded thumb is mixed with the surface instead.
+pub fn switch(
+    id: impl Into<ElementId>,
+    checked: bool,
+    disabled: bool,
+    surface: Hsla,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> gpui_kit::base::Switch {
+    let theme = cx.theme();
+    let (track, thumb) = if checked {
+        (theme.primary, theme.primary_foreground)
+    } else {
+        (tokens::input().opacity(0.8), theme.foreground)
+    };
+    let (track, thumb) =
+        if disabled { (track.opacity(0.5), surface.blend(thumb.opacity(0.5))) } else { (track, thumb) };
+    let ring = theme.ring;
+    gpui_kit::base::Switch::new(id)
+        .checked(checked)
+        .disabled(disabled)
+        .on_change(move |on, _, window, cx| on_change(&on, window, cx))
+        .flex_shrink_0()
+        .w(px(32.))
+        .h(px(18.4))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .bg(track)
+        .when(!disabled, |this| this.cursor_pointer())
+        .focus_visible(move |style| style.border_color(ring))
+        .child(div().size_4().ml(px(if checked { 14. } else { 0. })).rounded_full().bg(thumb))
+}
+
 /// shadcn Alert: bordered card box with an optional icon, title and description.
 pub fn alert(
     destructive: bool,
@@ -432,12 +471,13 @@ pub fn menu_note(text: impl Into<SharedString>, cx: &App) -> Div {
     div().px_2().py(px(6.)).type_xs().text_color(cx.theme().muted_foreground).child(text.into())
 }
 
-/// shadcn's `DialogContent`: centered, 384 wide, `popover` background, 16px title in medium
-/// weight. Chain `.child()` for the body and `.footer(dialog_footer())`.
+/// shadcn's `DialogContent`: centered, 384 wide inside its ring (the kit's border draws inside
+/// the box, so it is 386), `popover` background, 16px title in medium weight. Chain `.child()`
+/// for the body and `.footer(dialog_footer())`.
 pub fn dialog(dialog: Dialog, title: impl Into<SharedString>, cx: &App) -> Dialog {
     dialog
         .centered()
-        .w(px(384.))
+        .w(px(386.))
         .bg(cx.theme().popover)
         .title(div().font_weight(FontWeight::MEDIUM).line_height(relative(1.)).child(title.into()))
 }
