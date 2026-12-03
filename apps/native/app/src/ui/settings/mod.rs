@@ -10,6 +10,7 @@ use self::widgets::{TaskState, count, field, hint};
 use super::common::{self, Choice, Groups, Picker};
 use super::tag_manager::TagManager;
 use crate::state::AppState;
+use crate::theme::Type as _;
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::launch::components::Component;
@@ -20,7 +21,6 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
@@ -115,7 +115,9 @@ pub fn open(page: Option<Page>, window: &mut Window, cx: &mut App) {
     let settings = cx.new(|cx| Settings::new(page, window, cx));
     cx.default_global::<Memory>().open = Some(settings.downgrade());
     let focus = settings.read(cx).focus.clone();
-    window.open_dialog(cx, move |dialog, window, cx| widgets::shell_dialog(dialog, window, cx).child(settings.clone()));
+    window.open_dialog(cx, move |dialog, window, cx| {
+        widgets::shell_dialog(dialog, window, cx).close_button(false).child(settings.clone())
+    });
     // Settings itself takes focus, as Electron's dialog does, rather than its first control,
     // which would show its focus ring (the Scan now button on Library).
     focus.focus(window, cx);
@@ -662,20 +664,18 @@ impl Settings {
                 ),
                 field(
                     "Adult sexual content",
-                    div().mt(px(6.)).child(
-                        Switch::new("adult-content")
-                            .checked(adult)
-                            .accessibility_label("Adult sexual content")
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                let on = *on;
-                                widgets::run(
-                                    &this.task,
-                                    cx,
-                                    move |core| settings::set_adult_content(core, on),
-                                    |_, _| {},
-                                );
-                            })),
-                    ),
+                    div().mt(px(6.)).flex().child(widgets::switch(
+                        "adult-content",
+                        adult,
+                        "Adult sexual content",
+                        {
+                            let task = self.task.clone();
+                            move |on, _, cx| {
+                                widgets::run(&task, cx, move |core| settings::set_adult_content(core, on), |_, _| {})
+                            }
+                        },
+                        cx,
+                    )),
                     Some(hint("Shows F95zone and DLsite links, and checks F95zone for game updates.")),
                     cx,
                 ),
@@ -804,7 +804,7 @@ impl Settings {
                 let error = hook.task.read(cx).error.clone();
                 field(
                     hook.event.label(),
-                    div().min_h(px(80.)).text_xs().font_family("Menlo").child(Textarea::new(&hook.input)),
+                    div().text_xs().font_family("Menlo").child(Textarea::new(&hook.input).min_h(px(80.))),
                     Some(hint(error.unwrap_or_else(|| copy.to_string()))),
                     cx,
                 )
@@ -897,9 +897,22 @@ impl Render for Settings {
             .flex()
             .flex_col()
             .gap_6()
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(self.page.title()))
+            .child(div().type_lg().font_weight(FontWeight::SEMIBOLD).child(self.page.title()))
             .children(widgets::error_alert("settings-error", &error, cx))
             .children(body);
-        widgets::nav_shell("Settings", nav, pane.into_any_element(), cx).id("settings").track_focus(&self.focus)
+        // Electron's dialog close button (`icon-sm` ghost at top-2 right-2); the kit's is smaller.
+        let close = Button::new("close-settings")
+            .ghost()
+            .small()
+            .icon(Hugeicon::Cancel01)
+            .accessibility_label("Close")
+            .absolute()
+            .top_2()
+            .right_2()
+            .on_click(|_, window, cx| window.close_dialog(cx));
+        widgets::nav_shell("Settings", nav, pane.into_any_element(), cx)
+            .id("settings")
+            .track_focus(&self.focus)
+            .child(close)
     }
 }

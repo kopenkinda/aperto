@@ -321,7 +321,7 @@ pub fn nav_shell(title: &'static str, nav: Vec<AnyElement>, pane: AnyElement, cx
                 .bg(theme.sidebar)
                 .border_r_1()
                 .border_color(theme.sidebar_border)
-                .child(div().px_2().pb_3().text_base().font_weight(FontWeight::MEDIUM).child(title))
+                .child(div().px_2().pb_3().type_base().font_weight(FontWeight::MEDIUM).child(title))
                 .children(nav),
         )
         .child(pane)
@@ -359,10 +359,40 @@ pub fn nav_icon(icon: Hugeicon, cx: &App) -> AnyElement {
 }
 
 /// The dialog around a nav shell: centered, 896 wide, 85% of the window high (at most 720), no
-/// padding.
+/// padding. Electron's edge is a ring outside that box, so the kit's border adds 1px each side.
 pub fn shell_dialog(dialog: Dialog, window: &Window, cx: &App) -> Dialog {
     let height = (window.viewport_size().height * 0.85).min(px(720.));
-    dialog.centered().w(px(896.)).h(height).p_0().rounded(px(14.)).bg(cx.theme().popover)
+    dialog.centered().w(px(898.)).h(height + px(2.)).p_0().rounded(px(14.)).bg(cx.theme().popover)
+}
+
+/// Electron's `Switch` (32 by 18.4, a 16px thumb), which the kit's 36 by 20 one cannot be sized
+/// to: `primary` with a `primary-foreground` thumb when on, `input/80` with a `foreground` thumb
+/// when off.
+pub fn switch(
+    id: impl Into<ElementId>,
+    checked: bool,
+    label: impl Into<SharedString>,
+    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let (track, thumb) =
+        if checked { (theme.primary, theme.primary_foreground) } else { (theme.switch, theme.foreground) };
+    gpui_kit::base::Switch::new(id)
+        .checked(checked)
+        .accessibility_label(label)
+        .on_change(move |on, _, window, cx| on_change(on, window, cx))
+        .w(px(32.))
+        .h(px(18.4))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(theme.transparent)
+        .bg(track)
+        .cursor_pointer()
+        .child(div().size_4().rounded_full().bg(thumb).when(checked, |thumb| thumb.ml(px(14.))))
 }
 
 /// "5 minutes ago", "yesterday" (Intl.RelativeTimeFormat "en", numeric auto), for ISO `time`.

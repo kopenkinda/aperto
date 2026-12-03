@@ -187,6 +187,9 @@ impl AccountRow {
         let busy = self.task.read(cx).busy;
         let blank = self.key_text(cx).trim().is_empty();
         let Some(key) = &self.key else { return div().into_any_element() };
+        let faded = !busy && (blank || disabled);
+        let theme = cx.theme();
+        let faded_bg = theme.primary.opacity(0.5);
         div()
             .flex()
             .gap_2()
@@ -197,26 +200,57 @@ impl AccountRow {
                     .loading(busy)
                     .label("Sign in")
                     .disabled(busy || blank || disabled)
+                    // GPUI fades each primitive on its own, so the dark label at 50% over the
+                    // faded fill came out light gray. Electron fades the button as one layer:
+                    // fade only the fill and keep the label solid.
+                    .when(faded, |button| button.opacity(1.).bg(faded_bg))
                     .on_click(cx.listener(|this, _, window, cx| this.itch_sign_in(window, cx))),
             )
             .into_any_element()
     }
 
+    /// The hint with Electron's inline link: underlined text, then a 12px `LinkSquare02` 2px
+    /// after it. Text cannot hold an icon, so a 14px gap is left in the text and the icon is
+    /// painted over it.
     fn itch_hint(cx: &App) -> AnyElement {
-        let link = "itch.io’s API keys page ↗";
-        let before = "Make a key on ";
+        let link = "itch.io’s API keys page";
+        // Five no-break spaces leave room for the 2px gap, the 12px icon and its own space.
+        let (before, gap) = ("Make a key on ", "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}");
         let text = format!(
-            "{before}{link} with “Generate new API key”, then paste it here to download the games you own. It is kept in the Keychain."
+            "{before}{link}{gap} with “Generate new API key”, then paste it here to download the games you own. It is kept in the Keychain."
         );
         let range = before.len()..before.len() + link.len();
+        let icon_at = range.end;
+        let clickable = range.start..icon_at + gap.len();
         let style = HighlightStyle {
             underline: Some(UnderlineStyle { thickness: px(1.), ..Default::default() }),
             color: Some(cx.theme().muted_foreground),
             ..Default::default()
         };
-        InteractiveText::new("itch-keys-page", StyledText::new(text.clone()).with_highlights([(range.clone(), style)]))
-            .on_click(vec![range], |_, _, cx| cx.open_url(ITCH_KEYS_PAGE))
-            .test_text(text)
+        let styled = StyledText::new(text.clone()).with_highlights([(range, style)]);
+        let layout = styled.layout().clone();
+        let color = cx.theme().muted_foreground;
+        let icon = canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                let Some(at) = layout.position_for_index(icon_at) else { return };
+                let size = px(12.);
+                let origin = point(at.x + px(2.), at.y + (layout.line_height() - size) / 2.);
+                let path = "icons/hugeicons/link-square-02.svg".into();
+                let bounds = Bounds::new(origin, gpui_kit::size(size, size));
+                window.paint_svg(bounds, path, None, TransformationMatrix::unit(), color, cx).ok();
+            },
+        )
+        .absolute()
+        .size_full();
+        div()
+            .relative()
+            .child(
+                InteractiveText::new("itch-keys-page", styled)
+                    .on_click(vec![clickable], |_, _, cx| cx.open_url(ITCH_KEYS_PAGE))
+                    .test_text(text),
+            )
+            .child(icon)
             .into_any_element()
     }
 }
