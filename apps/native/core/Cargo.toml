@@ -1,0 +1,45 @@
+[package]
+name = "aperto-core"
+description = "Everything Aperto does, without UI: library, scanning, launching, stores, metadata."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+anyhow.workspace = true
+log.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+icu_collator.workspace = true
+unicode-normalization.workspace = true
+base64.workspace = true
+hex.workspace = true
+url.workspace = true
+percent-encoding.workspace = true
+dirs.workspace = true
+walkdir.workspace = true
+notify.workspace = true
+tempfile.workspace = true
+trash.workspace = true
+libc.workspace = true
+plist.workspace = true
+security-framework.workspace = true
+ureq.workspace = true
+sha2.workspace = true
+zip.workspace = true
+flate2.workspace = true
+image.workspace = true
+aes.workspace = true
+cbc.workspace = true
+pbkdf2.workspace = true
+sha1.workspace = true
+pgp.workspace = true
+
+[lints]
+workspace = true

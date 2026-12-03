@@ -1,0 +1,72 @@
+# Aperto (Rust + GPUI).
+# Only the integrator edits this file and the two crate manifests; see .scratch/rewrite/CONTRACT.md.
+[workspace]
+resolver = "3"
+members = ["apps/native/core", "apps/native/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+aperto-core = { path = "apps/native/core" }
+
+# Data and text
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+anyhow = "1"
+log = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4"] }
+regex = "1"
+fancy-regex = "0.20"
+icu_collator = "2"
+unicode-normalization = "0.1"
+base64 = "0.23"
+hex = "0.4"
+url = "2"
+percent-encoding = "2"
+
+# Files, processes, platform
+dirs = "7"
+walkdir = "2"
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
+tempfile = "3"
+trash = "5"
+libc = "0.2"
+plist = "1"
+security-framework = "3"
+
+# Network and archives
+ureq = { version = "3", features = ["json"] }
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+# Electron safeStorage import (secrets/*.bin) and NW.js release signature
+aes = "0.9"
+cbc = "0.2"
+pbkdf2 = "0.13"
+sha1 = "0.11"
+pgp = "0.21"
+
+# UI
+gpui-kit = "0.12.0"
+futures = "0.3"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
+objc2-web-kit = "0.3.2"
+
+[profile.dev.package."*"]
+# Dependencies (GPUI, image decoders) build optimized once so debug runs stay responsive.
+opt-level = 2
+
+[workspace.lints.cargo]
+unused_dependencies = "warn"
