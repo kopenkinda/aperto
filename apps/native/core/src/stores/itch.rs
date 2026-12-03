@@ -323,6 +323,7 @@ pub(super) fn known_name(core: &Aperto, store: StoreSite) -> String {
                     StoreSite::Dlsite => &library.dlsite_user,
                     StoreSite::Steam => &library.steam_user,
                     StoreSite::Epic => &library.epic_user,
+                    StoreSite::F95 => return None,
                 };
                 user.as_ref().map(|user| user.name.clone())
             })

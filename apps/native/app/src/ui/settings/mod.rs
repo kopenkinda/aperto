@@ -216,8 +216,10 @@ impl Settings {
                 _ => {}
             }));
         }
-        let accounts =
-            StoreSite::ALL.into_iter().map(|store| cx.new(|cx| AccountRow::new(store, true, window, cx))).collect();
+        let accounts = StoreSite::ACCOUNTS
+            .into_iter()
+            .map(|store| cx.new(|cx| AccountRow::new(store, true, window, cx)))
+            .collect();
         let tags = cx.new(|cx| TagManager::new(window, cx));
         let mut this = Self {
             state,
@@ -698,17 +700,17 @@ impl Settings {
 
     fn accounts_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let snapshot = &self.state.read(cx).snapshot;
-        let shown = model::shown_stores(&snapshot.library);
-        // A DLsite account stays reachable while it is signed in, even with DLsite hidden
-        // (Electron hid its sign-out, SUSPECT).
-        let dlsite_signed_in =
-            !matches!(snapshot.account(StoreSite::Dlsite), AccountState::SignedOut | AccountState::Checking);
+        let shown = model::shown_sites(&snapshot.library);
+        // DLsite and F95zone show with adult content on, and stay reachable while signed in, even
+        // when hidden (Electron hid DLsite's sign-out, SUSPECT).
         let rows: Vec<_> = self
             .accounts
             .iter()
             .filter(|row| {
                 let store = row.read(cx).store;
-                store != StoreSite::Dlsite || shown.contains(&store) || dlsite_signed_in
+                let signed_in = !matches!(snapshot.account(store), AccountState::SignedOut | AccountState::Checking);
+                let site = store.site().filter(|site| site.is_adult());
+                site.is_none_or(|site| shown.contains(&site)) || signed_in
             })
             .cloned()
             .collect();

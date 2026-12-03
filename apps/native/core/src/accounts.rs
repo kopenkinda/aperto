@@ -12,6 +12,8 @@
 //! - itch.io: the API key. GOG: the refresh token.
 //! - Steam, DLsite: the sign-in web view's cookies, a [`CookieJar`] as JSON.
 //! - Epic: Legendary's own config in `<data>/legendary` (no Keychain item).
+//! - F95zone: its OIDC tokens as JSON (`stores::f95`). It signs in in the user's browser
+//!   ([`stores::f95::begin_sign_in`]), not in the sign-in window.
 
 use crate::Aperto;
 use crate::error::{Context, Result, bail};
@@ -71,7 +73,9 @@ impl Accounts {
         let real = crate::store::home().join("Library/Application Support/Aperto");
         let development = cfg!(test) || data_dir != real;
         Self {
-            states: Mutex::new(StoreSite::ALL.into_iter().map(|store| (store, (AccountState::Checking, 0))).collect()),
+            states: Mutex::new(
+                StoreSite::ACCOUNTS.into_iter().map(|store| (store, (AccountState::Checking, 0))).collect(),
+            ),
             file_store: development.then(|| data_dir.join("dev-credentials")),
             notifier,
         }
@@ -88,9 +92,9 @@ impl Accounts {
         self.states.lock().unwrap().get(&store).map_or(0, |(_, generation)| *generation)
     }
 
-    /// Every store's state, in store order.
+    /// Every account's state, in display order.
     pub fn all(&self) -> Vec<(StoreSite, AccountState)> {
-        StoreSite::ALL.into_iter().map(|store| (store, self.state(store))).collect()
+        StoreSite::ACCOUNTS.into_iter().map(|store| (store, self.state(store))).collect()
     }
 
     /// Sets a store's state and tells the app when it changed.
@@ -279,7 +283,8 @@ pub struct SignInResult {
 pub const GOG_CLIENT_ID: &str = "46899977096215655";
 pub const GOG_REDIRECT: &str = "https://embed.gog.com/on_login_success?origin=client";
 
-/// The web page each store signs in on; `None` for itch.io, which takes a pasted API key.
+/// The web page each store signs in on; `None` for itch.io, which takes a pasted API key, and
+/// F95zone, which signs in in the user's browser.
 pub fn sign_in_page(store: StoreSite) -> Option<SignInPage> {
     Some(match store {
         StoreSite::Steam => SignInPage {
@@ -303,7 +308,7 @@ pub fn sign_in_page(store: StoreSite) -> Option<SignInPage> {
         StoreSite::Dlsite => {
             SignInPage { url: "https://play.dlsite.com/login/".into(), done: SignInDone::Poll, user_agent: None }
         }
-        StoreSite::Itch => return None,
+        StoreSite::Itch | StoreSite::F95 => return None,
     })
 }
 
@@ -320,6 +325,7 @@ pub fn verify(core: &Aperto, store: StoreSite) -> Result<()> {
             StoreSite::Gog => stores::gog::verify(core),
             StoreSite::Itch => stores::itch::verify(core),
             StoreSite::Dlsite => stores::dlsite::verify(core),
+            StoreSite::F95 => stores::f95::verify(core),
         },
         Err(error) => {
             // An unreadable credential cannot sign anything in; signing in again replaces it.
@@ -388,7 +394,7 @@ pub fn verify_all(core: &Aperto) -> Result<()> {
     // Each store answers on its own time; one slow store does not hold up the others.
     std::thread::scope(|scope| {
         let checks: Vec<_> =
-            StoreSite::ALL.into_iter().map(|store| (store, scope.spawn(move || verify(core, store)))).collect();
+            StoreSite::ACCOUNTS.into_iter().map(|store| (store, scope.spawn(move || verify(core, store)))).collect();
         for (store, check) in checks {
             match check.join() {
                 Ok(Ok(())) => {}
@@ -415,6 +421,7 @@ pub fn finish_sign_in(core: &Aperto, store: StoreSite, result: SignInResult) -> 
         }
         StoreSite::Dlsite => stores::dlsite::finish_sign_in(core, result),
         StoreSite::Itch => bail!("itch.io signs in with an API key."),
+        StoreSite::F95 => bail!("F95zone signs in in the browser."),
     };
     core.stores.forget_owned(store);
     finished
@@ -426,8 +433,9 @@ pub fn poll_signed_in(store: StoreSite, cookies: &CookieJar) -> bool {
 }
 
 /// Signs out: stops the store's downloads, deletes the credential (Epic: Legendary's sign-in),
-/// forgets GOG's access token, sets `SignedOut`, and drops the cached owned list. The sign-in
-/// window keeps no web data, so nothing of the session is left. Owner: stores-a.
+/// forgets GOG's access token, revokes F95zone's tokens, sets `SignedOut`, and drops the cached
+/// owned list. The sign-in window keeps no web data, so nothing of the session is left. Owner:
+/// stores-a.
 pub fn sign_out(core: &Aperto, store: StoreSite) -> Result<()> {
     // A download keeps going with the credential it read; signing out stops it.
     for download in core.downloads.list().iter().filter(|download| download.site == store) {
@@ -441,6 +449,7 @@ pub fn sign_out(core: &Aperto, store: StoreSite) -> Result<()> {
             core.accounts.set_credential(store, None)?;
             *core.stores.gog.access.lock().unwrap() = None;
         }
+        StoreSite::F95 => stores::f95::sign_out(core)?,
         _ => core.accounts.set_credential(store, None)?,
     }
     core.accounts.set(store, AccountState::SignedOut);

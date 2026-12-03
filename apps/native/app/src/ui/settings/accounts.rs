@@ -1,5 +1,6 @@
-//! One store account row (spec: ui-settings.md §3), used by Settings > Accounts and by Add games
-//! for a store that is not signed in. It reads only the snapshot's `AccountState`.
+//! One account row (spec: ui-settings.md §3), used by Settings > Accounts and by Add games for a
+//! store that is not signed in. It reads only the snapshot's `AccountState`. F95zone signs in in
+//! the user's browser; the row waits for it with a Cancel button.
 
 use super::widgets::{self, TaskState, field, hint};
 use crate::platform::webview;
@@ -9,6 +10,7 @@ use crate::ui::common::Hugeicon;
 use aperto_core::accounts::{self, AccountState};
 use aperto_core::model::{self, StoreSite};
 use aperto_core::stores;
+use aperto_core::task::Cancel;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -27,7 +29,18 @@ pub struct AccountRow {
     state: Entity<AppState>,
     /// itch.io's API key field.
     key: Option<Entity<InputState>>,
+    /// An F95zone sign-in waiting for the browser.
+    waiting: Option<Cancel>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Drop for AccountRow {
+    /// Closing Settings stops waiting for the browser.
+    fn drop(&mut self) {
+        if let Some(waiting) = &self.waiting {
+            waiting.cancel();
+        }
+    }
 }
 
 impl AccountRow {
@@ -45,7 +58,7 @@ impl AccountRow {
             }));
             key
         });
-        Self { store, library_button, task, state, key, _subscriptions: subscriptions }
+        Self { store, library_button, task, state, key, waiting: None, _subscriptions: subscriptions }
     }
 
     fn key_text(&self, cx: &App) -> String {
@@ -54,6 +67,9 @@ impl AccountRow {
 
     fn sign_in(&mut self, cx: &mut Context<Self>) {
         let store = self.store;
+        if store == StoreSite::F95 {
+            return self.f95_sign_in(cx);
+        }
         let Some(page) = accounts::sign_in_page(store) else { return };
         let state = self.state.clone();
         let task = self.task.clone();
@@ -79,6 +95,55 @@ impl AccountRow {
             });
         })
         .detach();
+    }
+
+    /// Opens F95zone's sign-in page in the user's browser and waits for it to come back.
+    fn f95_sign_in(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let task = self.task.clone();
+        let cancel = Cancel::new();
+        self.waiting = Some(cancel.clone());
+        task.update(cx, |task, cx| {
+            task.busy = true;
+            task.error = None;
+            cx.notify();
+        });
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let sign_in = state.update(cx, |s, cx| s.command(cx, |_| stores::f95::begin_sign_in())).await?;
+                cx.update(|cx| cx.open_url(&sign_in.url));
+                state
+                    .update(cx, |s, cx| s.command(cx, move |core| stores::f95::finish_sign_in(core, sign_in, &cancel)))
+                    .await
+            }
+            .await;
+            this.update(cx, |this, cx| {
+                this.waiting = None;
+                this.task.update(cx, |task, cx| {
+                    task.busy = false;
+                    task.error = result.err().and_then(|error| widgets::shown_error(&error));
+                    cx.notify();
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Waiting for F95zone…" and Cancel, while the browser signs in.
+    fn waiting_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(Button::new("f95-waiting").outline().loading(true).label("Waiting for F95zone…").disabled(true))
+            .child(Button::new("f95-cancel").ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                if let Some(waiting) = this.waiting.take() {
+                    waiting.cancel();
+                }
+                cx.notify();
+            })))
+            .into_any_element()
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
@@ -155,7 +220,8 @@ impl AccountRow {
                     .disabled(self.task.read(cx).busy)
                     .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
             );
-        let copy = if store == StoreSite::Steam || has_folder { signed_in_hint(store) } else { NO_FOLDER };
+        let downloads = !matches!(store, StoreSite::Steam | StoreSite::F95);
+        let copy = if downloads && !has_folder { NO_FOLDER } else { signed_in_hint(store) };
         // Electron's itch.io row dropped its error (SUSPECT); every store shows it here.
         let error = self.task.read(cx).error.clone();
         (control.into_any_element(), Some(hint(error.unwrap_or_else(|| copy.to_string()))))
@@ -270,6 +336,9 @@ fn signed_in_hint(store: StoreSite) -> &'static str {
             "Games you download go into the games folder and are linked to their DLsite pages. Large works come in parts, which need 7-Zip from Homebrew to join."
         }
         StoreSite::Itch => "Games you download go into the games folder and are linked to their itch.io pages.",
+        StoreSite::F95 => {
+            "Aperto searches F95zone, links games by their names, and reads their details, covers and new versions with this account."
+        }
     }
 }
 
@@ -282,6 +351,9 @@ fn signed_out_hint(store: StoreSite) -> &'static str {
         StoreSite::Gog => "Sign in on GOG's own page to download the games you own.",
         StoreSite::Dlsite => "Sign in on DLsite's own page to download the games you bought.",
         StoreSite::Itch => "",
+        StoreSite::F95 => {
+            "Sign in on F95zone's page in your browser to search F95zone and link games by their names. Without it, paste a game's thread link."
+        }
     }
 }
 
@@ -292,6 +364,9 @@ impl Render for AccountRow {
         let error = self.task.read(cx).error.clone();
         let itch = store == StoreSite::Itch;
         let (control, hint_element) = match &account {
+            _ if self.waiting.is_some() => {
+                (self.waiting_control(cx), Some(hint("Finish signing in on F95zone's page in your browser.")))
+            }
             AccountState::SignedIn { name } => self.signed_in(name, cx),
             AccountState::Checking => {
                 let control = if itch { self.itch_form(true, cx) } else { self.sign_in_button(true, cx) };

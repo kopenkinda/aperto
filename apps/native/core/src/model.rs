@@ -382,7 +382,8 @@ pub enum Site {
     Dlsite,
 }
 
-/// Stores Aperto signs in to, in display order.
+/// Accounts Aperto signs in to, in display order: the stores, then F95zone, which is an account
+/// but not a store (no owned games, not in [`StoreSite::ALL`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StoreSite {
@@ -391,6 +392,7 @@ pub enum StoreSite {
     Gog,
     Itch,
     Dlsite,
+    F95,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -653,14 +655,18 @@ impl Site {
             Site::Gog => Some(StoreSite::Gog),
             Site::Itch => Some(StoreSite::Itch),
             Site::Dlsite => Some(StoreSite::Dlsite),
-            Site::F95 => None,
+            Site::F95 => Some(StoreSite::F95),
         }
     }
 }
 
 impl StoreSite {
+    /// The stores: games to download, Add games tabs.
     pub const ALL: [StoreSite; 5] =
         [StoreSite::Steam, StoreSite::Epic, StoreSite::Gog, StoreSite::Itch, StoreSite::Dlsite];
+    /// Every account: the stores and F95zone.
+    pub const ACCOUNTS: [StoreSite; 6] =
+        [StoreSite::Steam, StoreSite::Epic, StoreSite::Gog, StoreSite::Itch, StoreSite::Dlsite, StoreSite::F95];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -669,6 +675,7 @@ impl StoreSite {
             StoreSite::Gog => "GOG",
             StoreSite::Itch => "itch.io",
             StoreSite::Dlsite => "DLsite",
+            StoreSite::F95 => "F95zone",
         }
     }
 
@@ -680,6 +687,7 @@ impl StoreSite {
             StoreSite::Gog => "gog",
             StoreSite::Itch => "itch",
             StoreSite::Dlsite => "dlsite",
+            StoreSite::F95 => "f95",
         }
     }
 
@@ -690,6 +698,7 @@ impl StoreSite {
             StoreSite::Gog => Some(Site::Gog),
             StoreSite::Itch => Some(Site::Itch),
             StoreSite::Dlsite => Some(Site::Dlsite),
+            StoreSite::F95 => Some(Site::F95),
             StoreSite::Epic => None,
         }
     }

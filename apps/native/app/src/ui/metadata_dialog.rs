@@ -1,5 +1,6 @@
 //! The link dialog: search a site, pick the match, choose tags and banner (spec: ui-settings.md
-//! §8, metadata.md §5). F95zone also takes a pasted thread link. Owner: ui-settings.
+//! §8, metadata.md §5). F95zone also takes a pasted thread link, and searches only while its
+//! account is signed in. Owner: ui-settings.
 
 use super::settings::widgets::{self, TaskState, count};
 use crate::state::AppState;
@@ -7,7 +8,7 @@ use crate::theme::Type as _;
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::meta::linking::{self, ApplyMetadata, MetadataMatch};
-use aperto_core::model::{self, Game, Site};
+use aperto_core::model::{self, Game, Site, StoreSite};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -111,6 +112,12 @@ impl LinkDialog {
         let (id, site) = (self.opened.id.clone(), self.site);
         // A pasted F95zone thread link finds that one thread: it is picked.
         let pasted = text.as_deref().and_then(aperto_core::stores::f95::thread_from_link);
+        if site == Site::F95 && pasted.is_none() && !self.f95_signed_in(cx) {
+            // Only a thread link works signed out; the list says how to search.
+            self.matches = Some(Vec::new());
+            cx.notify();
+            return;
+        }
         let job = widgets::read(cx, move |core| linking::find_metadata(core, &id, text.as_deref(), Some(site)));
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -143,6 +150,10 @@ impl LinkDialog {
         .detach();
     }
 
+    fn f95_signed_in(&self, cx: &App) -> bool {
+        self.state.read(cx).snapshot.account(StoreSite::F95).is_signed_in()
+    }
+
     fn pick(&mut self, choice: MetadataMatch, cx: &mut Context<Self>) {
         self.picks += 1;
         let generation = self.picks;
@@ -151,7 +162,7 @@ impl LinkDialog {
         self.set_error(None, cx);
         let (site, id) = (choice.site, choice.id.clone());
         self.selected = Some(choice);
-        let job = cx.background_spawn(async move { linking::details(site, &id) });
+        let job = widgets::read(cx, move |core| linking::details(core, site, &id));
         cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |this, cx| {
@@ -262,6 +273,9 @@ impl Render for LinkDialog {
         let matches: Vec<AnyElement> = match self.matches.clone() {
             None => vec![widgets::loading("Searching…", cx)],
             // A failed search says why in the alert above.
+            Some(found) if found.is_empty() && error.is_none() && self.site == Site::F95 && !self.f95_signed_in(cx) => {
+                vec![sign_in_to_search(cx)]
+            }
             Some(found) if found.is_empty() && error.is_none() => {
                 let hint = if self.site == Site::F95 {
                     "Nothing found. Try a shorter name, or paste the game's thread link.".to_string()
@@ -488,6 +502,21 @@ pub(super) fn cover(url: Option<&str>, w: f32, h: f32, cx: &mut App) -> AnyEleme
         url.replace("--", "")
     );
     tile.child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))).size_full())
+        .into_any_element()
+}
+
+/// Signed out of F95zone: what works instead of search, and the way to Settings › Accounts.
+fn sign_in_to_search(cx: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap_2()
+        .child(widgets::muted(aperto_core::stores::f95::SIGN_IN_TO_SEARCH, cx))
+        .child(Button::new("f95-sign-in").outline().label("Open Accounts").on_click(|_, window, cx| {
+            window.close_dialog(cx);
+            super::settings::open(Some(super::settings::Page::Accounts), window, cx);
+        }))
         .into_any_element()
 }
 

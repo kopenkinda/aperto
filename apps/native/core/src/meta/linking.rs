@@ -92,15 +92,16 @@ pub fn find_metadata(core: &Aperto, id: &str, query: Option<&str>, site: Option<
     let game = core.game(id)?;
     let query = query.map(String::from).unwrap_or_else(|| model::search_name(&game.name));
     if site == Some(Site::F95) {
-        return search_f95(&query);
+        return search_f95(core, &query);
     }
     Ok(search(&query, site))
 }
 
-/// F95zone: the thread of a pasted link, which works without its search, else its search.
-fn search_f95(query: &str) -> Result<Vec<MetadataMatch>> {
+/// F95zone: the thread of a pasted link, which works signed out too, else its search (signed
+/// in only).
+fn search_f95(core: &Aperto, query: &str) -> Result<Vec<MetadataMatch>> {
     if let Some(id) = stores::f95::thread_from_link(query) {
-        let details = stores::f95::details(&id)?;
+        let details = stores::f95::details(core, &id)?;
         return Ok(vec![MetadataMatch {
             site: Site::F95,
             id,
@@ -114,18 +115,18 @@ fn search_f95(query: &str) -> Result<Vec<MetadataMatch>> {
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    Ok(stores::f95::search(query)?.into_iter().map(f95_hit).collect())
+    Ok(stores::f95::search(core, query)?.into_iter().map(f95_hit).collect())
 }
 
 /// Tags and banner of a store page.
-pub fn details(site: Site, id: &str) -> Result<MetadataDetails> {
+pub fn details(core: &Aperto, site: Site, id: &str) -> Result<MetadataDetails> {
     match site {
         Site::Steam => steam_details(id),
         Site::Gog => gog_details(id),
         Site::Itch => itch_details(id),
         Site::Dlsite => dlsite_details(id),
         Site::F95 => {
-            let details = stores::f95::details(id)?;
+            let details = stores::f95::details(core, id)?;
             Ok(MetadataDetails { tags: details.tags, banner: details.cover })
         }
     }
@@ -208,7 +209,7 @@ pub fn auto_tag(core: &Aperto) -> Result<AutoTagReport> {
             }
             let query = model::search_name(&game.name);
             let matches = parallel(&shown, |site| match site {
-                Site::F95 if !f95_unlinked(game) => f95_match(&game.name).into_iter().collect(),
+                Site::F95 if !f95_unlinked(game) => f95_match(core, &game.name).into_iter().collect(),
                 site => search_site(*site, &query),
             });
             // F95zone's match already passed its own exact-name rule.
@@ -216,7 +217,8 @@ pub fn auto_tag(core: &Aperto) -> Result<AutoTagReport> {
                 .into_iter()
                 .flatten()
                 .find(|item| item.site == Site::F95 || model::title_matches(&game.name, &item.title));
-            let Some((found, details)) = found.and_then(|item| details(item.site, &item.id).ok().map(|d| (item, d)))
+            let Some((found, details)) =
+                found.and_then(|item| details(core, item.site, &item.id).ok().map(|d| (item, d)))
             else {
                 report.unmatched.push(game.name.clone());
                 continue;
@@ -243,7 +245,7 @@ fn tag_linked(core: &Aperto, game: &Game, site: Site, report: &mut AutoTagReport
     let id = &game.link(site).expect("linked").id;
     let mut fetched = None;
     if game.tags.is_empty() {
-        fetched = Some(details(site, id).ok());
+        fetched = Some(details(core, site, id).ok());
         if let Some(Some(found)) = &fetched
             && !found.tags.is_empty()
             && add_found(core, game, &found.tags, None)
@@ -254,7 +256,7 @@ fn tag_linked(core: &Aperto, game: &Game, site: Site, report: &mut AutoTagReport
     if game.banner.is_some() {
         return;
     }
-    let found = fetched.unwrap_or_else(|| details(site, id).ok());
+    let found = fetched.unwrap_or_else(|| details(core, site, id).ok());
     if let Some(banner) = found.and_then(|found| found.banner)
         && banner_from(core, game, banner)
     {
@@ -262,9 +264,9 @@ fn tag_linked(core: &Aperto, game: &Game, site: Site, report: &mut AutoTagReport
     }
 }
 
-/// The F95zone thread a game links to automatically; failures are only logged.
-fn f95_match(name: &str) -> Option<MetadataMatch> {
-    let hit = stores::f95::match_thread(name)
+/// The F95zone thread a game links to automatically (signed in only); failures are only logged.
+fn f95_match(core: &Aperto, name: &str) -> Option<MetadataMatch> {
+    let hit = stores::f95::match_thread(core, name)
         .inspect_err(|error| log::warn!("Could not look up {name} on F95zone: {error:#}"))
         .ok()??;
     Some(f95_hit(hit))
@@ -302,7 +304,7 @@ pub fn refill_tags(core: &Aperto) -> Result<RefillReport> {
             let mut found = Vec::new();
             let mut failed = false;
             for site in model::linked_sites(game, Some(&library)) {
-                match details(site, &game.link(site).expect("linked").id) {
+                match details(core, site, &game.link(site).expect("linked").id) {
                     Ok(details) => found.extend(details.tags),
                     Err(_) => failed = true,
                 }

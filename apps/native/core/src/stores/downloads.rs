@@ -158,6 +158,7 @@ fn fetch(
         }
         StoreSite::Gog => gog::install(core, game, staging, cancel, report)?,
         StoreSite::Steam => bail!("Steam installs its games itself."),
+        StoreSite::F95 => bail!("F95zone has no games to download."),
     };
     cancel.check()?;
     // Epic games keep Legendary's folder name, so Legendary can find them to update.
@@ -210,7 +211,7 @@ fn fetch(
 /// banner, and links it to the page (Epic has no page to link).
 fn link(core: &Aperto, game: &OwnedGame, found: &[String]) {
     let site = game.site.site();
-    let details = site.and_then(|site| crate::meta::linking::details(site, &game.page).ok()).unwrap_or_default();
+    let details = site.and_then(|site| crate::meta::linking::details(core, site, &game.page).ok()).unwrap_or_default();
     for id in found {
         let has_banner = core.store.read(|library| library.game(id).is_some_and(|item| item.banner.is_some()));
         if let Some(banner) = details.banner.clone().filter(|_| !has_banner)

@@ -1,5 +1,5 @@
 //! Store accounts, owned games, downloads and installs. Spec: spec/stores.md, F95:
-//! spec/f95-press.md. Owners: stores-a (mod.rs, steam, epic, downloads, remote_zip; also
+//! spec/f95-press.md, spec/f95-library-api.md. Owners: stores-a (mod.rs, steam, epic, downloads, remote_zip; also
 //! `accounts` functions and `net`), stores-b (gog, itch, dlsite, f95).
 
 pub mod dlsite;
@@ -73,6 +73,7 @@ impl StoreState {
 pub fn owned_games(core: &Aperto, store: StoreSite) -> Result<Vec<OwnedGame>> {
     let generation = core.accounts.generation(store);
     match core.accounts.state(store) {
+        _ if store == StoreSite::F95 => bail!("F95zone has no games to download."),
         AccountState::SignedOut if store == StoreSite::Dlsite => {
             bail!("Turn on adult sexual content and sign in to DLsite in Settings first.")
         }
@@ -86,6 +87,7 @@ pub fn owned_games(core: &Aperto, store: StoreSite) -> Result<Vec<OwnedGame>> {
         StoreSite::Gog => gog::owned_games(core, generation),
         StoreSite::Itch => itch::owned_games(core, generation),
         StoreSite::Dlsite => dlsite::owned_games(core, generation),
+        StoreSite::F95 => Ok(Vec::new()),
     };
     // A list or error read while the account changed belongs to the old account: never return or
     // cache it; read the current account's instead. Checked under the cache's lock, so a sign-in's

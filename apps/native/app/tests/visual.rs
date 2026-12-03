@@ -158,6 +158,13 @@ fn capture_every_state() {
     ] {
         shoot(name, &|s| {
             s.settings(page);
+            if page == Page::Accounts {
+                // The fixture has adult content on, so F95zone's row is last, below the fold.
+                s.with(|window, cx| {
+                    let at = window.find(("sign-in", 0usize)).bounds().center();
+                    scroll(window, at, px(-5000.), cx);
+                });
+            }
             None
         });
     }

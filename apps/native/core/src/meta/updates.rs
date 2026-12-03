@@ -99,7 +99,7 @@ fn check(core: &Aperto) -> Result<()> {
     let mut matched = Vec::new();
     for (index, game) in unlinked.iter().enumerate() {
         progress(index);
-        match f95::match_thread(&game.name) {
+        match f95::match_thread(core, &game.name) {
             Ok(Some(hit)) => matched.push((game.id.clone(), hit)),
             Ok(None) => {}
             Err(error) => {
@@ -108,7 +108,7 @@ fn check(core: &Aperto) -> Result<()> {
             }
         }
     }
-    let (versions, result) = f95::versions(&threads, &mut |checked| progress(unlinked.len() + checked));
+    let (versions, result) = f95::versions(core, &threads, &mut |checked| progress(unlinked.len() + checked));
     let failure = failure.or(result.err());
     let now = model::now_iso();
     core.store.update(|library| {
