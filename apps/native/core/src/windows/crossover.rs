@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn finds_the_processes_running_from_a_games_folder_under_any_drive_letter() {
         let processes = [
-            "  812 /Applications/CrossOver.app/winewrapper.exe --run -- /Users/dk/Games/My Game/Game.exe",
+            "  812 /Applications/CrossOver.app/winewrapper.exe --run -- /Users/me/Games/My Game/Game.exe",
             "  901 Y:\\Games\\My Game\\Game.exe ",
             "  902 Y:\\Games\\My Game\\UnityCrashHandler64.exe --attach 316 549064704",
             "  903 Y:\\Games\\My Game 2\\Game.exe",
