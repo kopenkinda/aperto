@@ -89,9 +89,9 @@ pnpm install
 ./scripts/run.sh
 ```
 
-This builds, signs, installs into `/Applications/Aperto.app`, and launches it. The marketing site lives in `apps/web`; `pnpm --filter @aperto/web dev` serves it locally. Use `./scripts/build.sh` to build and sign without installing, and `pnpm dev` to work on it. CrossOver is only needed for Windows games.
+This builds the native app, signs it, installs it into `/Applications/Aperto.app`, and launches it. The marketing site lives in `apps/web`; `pnpm --filter @aperto/web dev` serves it locally. `./scripts/build.sh` still builds and signs the Electron app in `apps/desktop` without installing it, and `pnpm dev` runs it. CrossOver is only needed for Windows games.
 
-Signing is automatic. The first build creates your own self-signed development certificate in a private keychain under `~/Library/Application Support/Aperto/Signing`. Later builds reuse it. Keep that directory private and intact. No paid Apple Developer account or notarization is needed for this local build. The scripts do not change system certificate trust or your default keychain.
+Signing is automatic, and every build is signed with the same certificate, so macOS treats each new build as the same app: the Keychain asks once and then trusts it. The first build creates your own self-signed development certificate in a private keychain under `~/Library/Application Support/Aperto/Signing`. Later builds reuse it. Keep that directory private and intact. No paid Apple Developer account or notarization is needed for this local build. The scripts do not change system certificate trust or your default keychain.
 
 ## Native app
 
@@ -102,7 +102,7 @@ APERTO_DATA_DIR=$PWD/.scratch/data cargo run -p aperto
 cargo test --workspace
 ```
 
-`./scripts/build-native.sh` builds `apps/native/dist/Aperto.app` and signs it with the same certificate as above. It installs nothing. The native app uses the same library, and macOS takes it for the same app, so quit the installed Aperto before you open it. Notifications and `aperto://` links only work from the built app, not from `cargo run`.
+`./scripts/run.sh` installs it. `./scripts/build-native.sh` only builds `apps/native/dist/Aperto.app` and signs it with the same certificate as above. Notifications and `aperto://` links only work from the built app, not from `cargo run`.
 
 Its icons are the [Hugeicons](https://hugeicons.com) free set (MIT), copied from `@hugeicons/core-free-icons` by `node scripts/hugeicons.mjs` into `apps/native/app/assets/icons/hugeicons`.
 

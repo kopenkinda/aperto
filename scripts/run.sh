@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-./scripts/build.sh
+./scripts/build-native.sh
 
 app=/Applications/Aperto.app
 identifier=com.aperto.desktop
@@ -24,7 +24,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-ditto apps/desktop/release/mac-arm64/Aperto.app "$staging/Aperto.app"
+ditto apps/native/dist/Aperto.app "$staging/Aperto.app"
 codesign --verify --deep --strict "$staging/Aperto.app"
 
 # Let Aperto finish writes and present its running-game/download quit dialog.
@@ -44,5 +44,5 @@ if apps.contains(where: { !$0.isTerminated }) {
 '
 if [[ -d "$app" ]]; then mv "$app" "$staging/previous.app"; fi
 mv "$staging/Aperto.app" "$app"
-env -u ELECTRON_RUN_AS_NODE -u VITE_DEV_SERVER_URL -u APERTO_DATA_DIR open "$app"
+env -u APERTO_DATA_DIR open "$app"
 printf 'Installed and opened %s\n' "$app"
