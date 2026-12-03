@@ -178,13 +178,19 @@ fn capture_every_state() {
         });
         None
     });
+    shoot("links-plus", &|s| {
+        s.select("Lantern Story");
+        // "+" beside the F95zone chip lists the other shown sites.
+        s.with(|window, cx| window.click("link-add", cx));
+        s.animate();
+        None
+    });
     shoot("link-dialog", &|s| {
         s.select("Lantern Story");
-        // An unlinked site's button opens the search-and-link dialog.
-        let Some(site) = ["find-steam", "find-gog", "find-itch", "find-dlsite"].into_iter().find(|id| s.has(id)) else {
-            return Some("Every link site is already linked.".into());
-        };
-        s.with(|window, cx| window.click(site, cx));
+        // A site from the "+" menu opens the search-and-link dialog.
+        s.with(|window, cx| window.click("link-add", cx));
+        s.animate();
+        s.with(|window, cx| window.click("link-add-steam", cx));
         None
     });
     // Not its own view: the tag manager is the Tags section of Settings > Links & tags.

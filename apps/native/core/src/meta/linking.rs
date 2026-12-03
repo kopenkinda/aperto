@@ -1,6 +1,5 @@
 //! Searching store pages, linking games, Find tags and Re-add tags (spec: metadata.md §3, §5,
-//! §6). Owner: meta. No F95 search UI in the rewrite: F95zone games are only matched
-//! automatically, and every F95 request goes through `stores::f95`.
+//! §6). Owner: meta. Every F95zone request goes through `stores::f95`.
 
 use super::artwork::{self, ArtworkSource};
 use super::updates::shared;
@@ -47,6 +46,8 @@ pub struct ApplyMetadata {
     pub tags: Vec<String>,
     /// Banner URL to download and set first.
     pub banner: Option<String>,
+    /// F95zone's latest version, for the update record.
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -64,7 +65,7 @@ pub struct RefillReport {
 }
 
 /// Searches one site, or every site (steam, gog, dlsite, itch). Empty query: `[]`. F95zone is
-/// never searched by hand (owner decision): Find tags and update checks match it automatically.
+/// searched only on its own ([`find_metadata`]).
 pub fn search(query: &str, site: Option<Site>) -> Vec<MetadataMatch> {
     if query.trim().is_empty() {
         return Vec::new();
@@ -90,7 +91,30 @@ fn search_site(site: Site, query: &str) -> Vec<MetadataMatch> {
 pub fn find_metadata(core: &Aperto, id: &str, query: Option<&str>, site: Option<Site>) -> Result<Vec<MetadataMatch>> {
     let game = core.game(id)?;
     let query = query.map(String::from).unwrap_or_else(|| model::search_name(&game.name));
+    if site == Some(Site::F95) {
+        return search_f95(&query);
+    }
     Ok(search(&query, site))
+}
+
+/// F95zone: the thread of a pasted link, which works without its search, else its search.
+fn search_f95(query: &str) -> Result<Vec<MetadataMatch>> {
+    if let Some(id) = stores::f95::thread_from_link(query) {
+        let details = stores::f95::details(&id)?;
+        return Ok(vec![MetadataMatch {
+            site: Site::F95,
+            id,
+            title: details.name,
+            detail: String::new(),
+            version: details.version,
+            cover: details.cover,
+            banner: None,
+        }]);
+    }
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(stores::f95::search(query)?.into_iter().map(f95_hit).collect())
 }
 
 /// Tags and banner of a store page.
@@ -115,16 +139,18 @@ pub fn apply_metadata(core: &Aperto, apply: ApplyMetadata) -> Result<()> {
     core.store.update(|library| {
         let tags = with_tags(library, &apply.id, &apply.tags)?;
         let current = listed_mut(library, &apply.id)?;
-        // A different F95zone thread makes the found update stale until the next check.
-        if apply.site == Site::F95
-            && current.link(Site::F95).map(|link| link.id.as_str()) != Some(apply.match_id.as_str())
-        {
-            current.update = None;
-        }
-        current.tags = tags;
         if apply.site == Site::F95 {
+            // The thread's version, as automatic matching records it; without one (F95zone's
+            // library API off), a different thread's update is stale until the next check.
+            let other = current.link(Site::F95).map(|link| link.id.as_str()) != Some(apply.match_id.as_str());
+            if let Some(latest) = apply.version.clone() {
+                current.update = Some(super::updates::update_record(current, latest));
+            } else if other {
+                current.update = None;
+            }
             current.extra.remove(F95_UNLINKED);
         }
+        current.tags = tags;
         let link = Link { id: apply.match_id.clone(), title: apply.title.clone() };
         current.links.get_or_insert_default().set(apply.site, Some(link));
         Ok(())
@@ -241,7 +267,11 @@ fn f95_match(name: &str) -> Option<MetadataMatch> {
     let hit = stores::f95::match_thread(name)
         .inspect_err(|error| log::warn!("Could not look up {name} on F95zone: {error:#}"))
         .ok()??;
-    Some(MetadataMatch {
+    Some(f95_hit(hit))
+}
+
+fn f95_hit(hit: stores::f95::Hit) -> MetadataMatch {
+    MetadataMatch {
         site: Site::F95,
         id: hit.thread_id,
         title: hit.name,
@@ -249,7 +279,7 @@ fn f95_match(name: &str) -> Option<MetadataMatch> {
         version: hit.version,
         cover: None,
         banner: None,
-    })
+    }
 }
 
 /// Sets a found banner; failures are only logged (Find tags goes on).
@@ -717,6 +747,7 @@ mod tests {
             title: "Lifeguard Holic".into(),
             tags: tags.iter().map(|tag| tag.to_string()).collect(),
             banner: None,
+            version: None,
         }
     }
 
@@ -741,6 +772,33 @@ mod tests {
         assert!(f95_unlinked(&core.game(ID).unwrap()));
         apply_metadata(&core, apply(Site::F95, "289735", &[])).unwrap();
         assert!(!f95_unlinked(&core.game(ID).unwrap()));
+    }
+
+    #[test]
+    fn linking_f95zone_records_its_version_as_the_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Aperto::open(dir.path()).unwrap();
+        add_game(&core, &[]);
+        core.store
+            .update(|library| {
+                library.game_mut(ID).unwrap().folder = "/games/Lifeguard Holic v0.4".into();
+                Ok(())
+            })
+            .unwrap();
+        // What the dialog applies from `stores::f95::details`: tags and the latest version.
+        let details = stores::f95::Details {
+            name: "Lifeguard Holic".into(),
+            version: Some("v0.5".into()),
+            tags: vec!["2dcg".into(), "sandbox".into()],
+            ..Default::default()
+        };
+        let link = ApplyMetadata { tags: details.tags, version: details.version, ..apply(Site::F95, "289735", &[]) };
+        apply_metadata(&core, link).unwrap();
+        let game = core.game(ID).unwrap();
+        assert_eq!(game.link(Site::F95).unwrap().id, "289735");
+        assert_eq!(game.tags, ["2dcg", "sandbox"]);
+        let update = game.update.unwrap();
+        assert_eq!((update.installed.as_deref(), update.latest.as_str()), (Some("0.4"), "v0.5"));
     }
 
     #[test]

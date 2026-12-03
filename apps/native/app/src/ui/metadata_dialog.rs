@@ -1,5 +1,5 @@
 //! The link dialog: search a site, pick the match, choose tags and banner (spec: ui-settings.md
-//! §8, metadata.md §5). Not for F95zone (PLAN). Owner: ui-settings.
+//! §8, metadata.md §5). F95zone also takes a pasted thread link. Owner: ui-settings.
 
 use super::settings::widgets::{self, TaskState, count};
 use crate::state::AppState;
@@ -16,11 +16,6 @@ use gpui_kit::{prelude::*, *};
 
 /// Opens "Link <game> on <Site>" in `window`.
 pub fn open(game_id: String, site: Site, window: &mut Window, cx: &mut App) {
-    // Owner decision: F95zone links are never made by hand.
-    if site == Site::F95 {
-        log::warn!("F95zone games are linked automatically only");
-        return;
-    }
     let Some(game) = AppState::global(cx).read(cx).snapshot.game(&game_id).cloned() else { return };
     let view = cx.new(|cx| LinkDialog::new(game, site, window, cx));
     window.open_dialog(cx, move |dialog, _, cx| {
@@ -114,6 +109,8 @@ impl LinkDialog {
         self.tags = None;
         self.set_error(None, cx);
         let (id, site) = (self.opened.id.clone(), self.site);
+        // A pasted F95zone thread link finds that one thread: it is picked.
+        let pasted = text.as_deref().and_then(aperto_core::stores::f95::thread_from_link);
         let job = widgets::read(cx, move |core| linking::find_metadata(core, &id, text.as_deref(), Some(site)));
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -132,7 +129,7 @@ impl LinkDialog {
                 let linked = game.link(this.site).map(|link| link.id.clone());
                 let likely = found
                     .iter()
-                    .find(|item| Some(&item.id) == linked.as_ref())
+                    .find(|item| Some(&item.id) == linked.as_ref() || Some(&item.id) == pasted.as_ref())
                     .or_else(|| found.iter().find(|item| model::title_matches(&game.name, &item.title)))
                     .cloned();
                 this.matches = Some(found);
@@ -200,6 +197,7 @@ impl LinkDialog {
             title: choice.title,
             tags: self.added(&game),
             banner: self.banner.clone().filter(|_| self.use_banner),
+            version: choice.version,
         };
         let handle = window.window_handle();
         widgets::run(
@@ -216,6 +214,13 @@ impl LinkDialog {
         let theme = cx.theme().clone();
         let selected = self.selected.as_ref().is_some_and(|choice| choice.site == item.site && choice.id == item.id);
         let cover = cover(item.cover.as_deref(), 64., 40., cx);
+        // Steam's detail is only "Steam"; F95zone's hits also say their latest version.
+        let detail = [(item.site != Site::Steam).then_some(item.detail.as_str()), item.version.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
         let choice = item.clone();
         div()
             .id(("match", index))
@@ -235,10 +240,8 @@ impl LinkDialog {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().font_weight(FontWeight::MEDIUM).child(item.title.clone()))
-                    .when(!item.detail.is_empty() && item.site != Site::Steam, |column| {
-                        column.child(
-                            div().truncate().type_xs().text_color(theme.muted_foreground).child(item.detail.clone()),
-                        )
+                    .when(!detail.is_empty(), |column| {
+                        column.child(div().truncate().type_xs().text_color(theme.muted_foreground).child(detail))
                     }),
             )
             .when(selected, |row| row.child(Icon::new(Hugeicon::Tick02).size(px(16.)).mr_1().text_color(theme.primary)))
@@ -258,14 +261,14 @@ impl Render for LinkDialog {
 
         let matches: Vec<AnyElement> = match self.matches.clone() {
             None => vec![widgets::loading("Searching…", cx)],
-            Some(found) if found.is_empty() => {
-                vec![
-                    widgets::muted(
-                        format!("Nothing found. Try a shorter name, or the title the game uses on {site}."),
-                        cx,
-                    )
-                    .into_any_element(),
-                ]
+            // A failed search says why in the alert above.
+            Some(found) if found.is_empty() && error.is_none() => {
+                let hint = if self.site == Site::F95 {
+                    "Nothing found. Try a shorter name, or paste the game's thread link.".to_string()
+                } else {
+                    format!("Nothing found. Try a shorter name, or the title the game uses on {site}.")
+                };
+                vec![widgets::muted(hint, cx).into_any_element()]
             }
             Some(found) => found.iter().enumerate().map(|(index, item)| self.match_row(index, item, cx)).collect(),
         };

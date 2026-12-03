@@ -2,9 +2,10 @@
 //!
 //! F95zone's own "F95zone Library" API (spec: f95-library-api.md), guest endpoints only (lead
 //! decision: no OIDC sign-in, which would present Aperto as their app):
-//! `status` (feature switches, maintenance), `find?name=` (exact name), `game?id=` (details).
+//! `status` (feature switches, maintenance), `find?name=` (by name), `game?id=` (details).
 //! When that API is off, in maintenance or unreachable, versions come from `/sam/checker.php`
-//! and tags from the thread page (spec: f95-press.md §1.6), and nothing is matched.
+//! and tags from the thread page (spec: f95-press.md §1.6), nothing is matched, and the link
+//! dialog takes only a pasted thread link.
 //! A 429 pauses every F95zone request for its `retry_after`.
 //! Failures come back as errors so callers never mistake them for "nothing new".
 
@@ -22,6 +23,7 @@ const API: &str = "https://f95zone.to/library-api";
 const UNREACHABLE: &str = "F95zone could not be reached. Try again.";
 const SLOW_DOWN: &str = "F95zone asked Aperto to slow down. Try again later.";
 const NOT_A_GAME: &str = "F95zone doesn't know this thread as a game.";
+const SEARCH_OFF: &str = "F95zone search is unavailable right now. Paste the game's thread link instead.";
 /// Space between two F95zone requests.
 const GAP: Duration = Duration::from_millis(500);
 /// How long one `status` answer is trusted.
@@ -77,7 +79,39 @@ pub fn match_thread(name: &str) -> Result<Option<Hit>> {
     if key(&query).chars().count() < 3 || !library_api().is_some_and(|api| api.has("find")) {
         return Ok(None);
     }
-    Ok(pick(&query, find(&query)?))
+    Ok(pick(&query, find(&query, false)?))
+}
+
+/// The link dialog's search: games F95zone knows by this name, else those whose name starts
+/// with these words (4 letters or digits at least, as F95zone asks). Fails when F95zone's
+/// search is off or unreachable.
+pub fn search(query: &str) -> Result<Vec<Hit>> {
+    let query = query.trim();
+    if !library_api().is_some_and(|api| api.has("find")) {
+        bail!(SEARCH_OFF);
+    }
+    let off = |error: crate::Error| error.context(SEARCH_OFF);
+    let hits = find(query, false).map_err(off)?;
+    if !hits.is_empty() || key(query).chars().count() < 4 {
+        return Ok(hits);
+    }
+    find(query, true).map_err(off)
+}
+
+/// The thread id in a pasted thread link: `https://f95zone.to/threads/<slug>.<id>/` or
+/// `https://f95zone.to/threads/<id>/` (also on `www.`, with anything after the id).
+pub fn thread_from_link(text: &str) -> Option<String> {
+    let url = url::Url::parse(text.trim()).ok()?;
+    let ours = matches!(url.host_str()?, "f95zone.to" | "www.f95zone.to");
+    if !ours || !matches!(url.scheme(), "https" | "http") {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    if path.next()? != "threads" {
+        return None;
+    }
+    let id = path.next()?.rsplit('.').next()?;
+    is_thread_id(id).then(|| id.to_string())
 }
 
 /// Latest version per thread id, reporting how many are done. Library API: one `game?id=` per
@@ -185,8 +219,10 @@ fn parse_status(json: &str) -> Option<Api> {
     Some(Api { features: features.iter().filter_map(|feature| feature.as_str().map(String::from)).collect() })
 }
 
-fn find(name: &str) -> Result<Vec<Hit>> {
-    let url = url::Url::parse_with_params(&format!("{API}/find"), [("name", name)]).expect("valid URL");
+/// `find?name=`, or `find?starts=1&name=` for names starting with `name`'s words.
+fn find(name: &str, starts: bool) -> Result<Vec<Hit>> {
+    let params = [("starts", "1")].into_iter().filter(|_| starts).chain([("name", name)]);
+    let url = url::Url::parse_with_params(&format!("{API}/find"), params).expect("valid URL");
     match get(url.as_str(), true)? {
         (200, body) => parse_find(&body).ok_or_else(|| anyhow!(UNREACHABLE)),
         (404, _) => Ok(Vec::new()),
@@ -566,6 +602,18 @@ mod tests {
             parse_versions(r#"{"status":"error","msg":"You have to be logged in to see Latest Updates."}"#).is_err()
         );
         assert!(parse_versions("<!DOCTYPE html><title>Just a moment...</title>").is_err());
+    }
+
+    #[test]
+    fn reads_the_thread_id_from_a_pasted_link() {
+        let id = |text: &str| thread_from_link(text);
+        assert_eq!(id("https://f95zone.to/threads/noxian-nights-v1-2-4-hreinn-games.2/").as_deref(), Some("2"));
+        assert_eq!(id(" https://f95zone.to/threads/214587/ ").as_deref(), Some("214587"));
+        assert_eq!(id("https://www.f95zone.to/threads/moon-road.214587/page-3#post-1").as_deref(), Some("214587"));
+        assert_eq!(id("https://f95zone.to/threads/moon-road/"), None);
+        assert_eq!(id("https://f95zone.to.example.com/threads/moon-road.2/"), None);
+        assert_eq!(id("https://f95zone.to/forums/games.2/"), None);
+        assert_eq!(id("Moon Road"), None);
     }
 
     #[test]

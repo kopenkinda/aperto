@@ -732,28 +732,28 @@ impl GamePage {
         let state = self.state.read(cx);
         let snapshot = &state.snapshot;
         let library = &snapshot.library;
-        // F95zone is never linked by hand (PLAN); an existing link shows read-only.
-        let sites: Vec<Site> = model::shown_sites(library)
-            .into_iter()
-            .filter(|site| *site != Site::F95 || game.link(Site::F95).is_some())
-            .collect();
+        let (linked, unlinked): (Vec<Site>, Vec<Site>) =
+            model::shown_sites(library).into_iter().partition(|site| game.link(*site).is_some());
         let launches: Vec<&Launch> = library.launches.iter().filter(|launch| launch.game_id == game.id).collect();
         let agents = model::shown_agents(&snapshot.agents, library);
-        let links: Vec<AnyElement> =
-            sites.iter().map(|site| self.link_chip(game, *site, cx).into_any_element()).collect();
+        let mut links: Vec<AnyElement> = linked.iter().map(|site| self.link_chip(game, *site, cx)).collect();
+        if !unlinked.is_empty() {
+            links.push(link_menu(game.id.clone(), unlinked));
+        }
         let traces: Vec<AnyElement> =
             launches.iter().take(10).map(|launch| self.trace(game, launch, &agents, cx).into_any_element()).collect();
+        let has_links = !links.is_empty();
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .when(!links.is_empty(), |this| {
+            .when(has_links, |this| {
                 this.child(heading("Links", None, cx))
                     .child(div().flex().flex_wrap().items_center().gap(px(6.)).children(links))
             })
             .child(
                 heading("Activity", (launches.len() > 10).then(|| "Latest 10".to_string()), cx)
-                    .when(!sites.is_empty(), |this| this.mt_3()),
+                    .when(has_links, |this| this.mt_3()),
             )
             .when(launches.is_empty(), |this| {
                 this.child(div().type_base().text_color(theme.muted_foreground).child("Not launched yet."))
@@ -762,24 +762,10 @@ impl GamePage {
             .into_any_element()
     }
 
+    /// A linked site: its chip opens Open, Change and Unlink.
     fn link_chip(&self, game: &Game, site: Site, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
         let label = site.label();
-        let Some(link) = game.link(site).cloned() else {
-            let tip: SharedString = format!("Find {} on {label}", game.name).into();
-            let id = game.id.clone();
-            return Button::new(SharedString::from(format!("find-{}", site.as_str())))
-                .outline()
-                .xsmall()
-                .font_weight(FontWeight::NORMAL)
-                .border_dashed()
-                .text_color(theme.muted_foreground)
-                .child(common::site_logo(site.as_str(), false))
-                .child(label)
-                .tooltip(tip)
-                .on_click(move |_, window, cx| crate::ui::metadata_dialog::open(id.clone(), site, window, cx))
-                .into_any_element();
-        };
+        let link = game.link(site).cloned().expect("a linked site");
         let weak = cx.entity().downgrade();
         let id = game.id.clone();
         let update = (site == Site::F95).then(|| game.update.clone()).flatten();
@@ -846,15 +832,11 @@ impl GamePage {
                                     .label("Open")
                                     .on_click(action(|this, _, site, window, cx| this.open_source(site, window, cx))),
                             )
-                            .when(site != Site::F95, |this| {
-                                this.child(
-                                    Button::new("link-change").outline().small().flex_1().label("Change").on_click(
-                                        action(|_, id, site, window, cx| {
-                                            crate::ui::metadata_dialog::open(id, site, window, cx)
-                                        }),
-                                    ),
-                                )
-                            })
+                            .child(Button::new("link-change").outline().small().flex_1().label("Change").on_click(
+                                action(|_, id, site, window, cx| {
+                                    crate::ui::metadata_dialog::open(id, site, window, cx)
+                                }),
+                            ))
                             .child(
                                 Button::new("link-unlink")
                                     .ghost()
@@ -990,6 +972,42 @@ impl GamePage {
             })
             .into_any_element()
     }
+}
+
+/// "+" beside the link chips: a menu of the sites shown in Settings that the game is not
+/// linked to yet; each opens the link dialog.
+fn link_menu(game_id: String, sites: Vec<Site>) -> AnyElement {
+    Popover::new("link-add-menu")
+        .anchor(Anchor::TopLeft)
+        .p_1()
+        .trigger(
+            Button::new("link-add")
+                .outline()
+                .xsmall()
+                .icon(Hugeicon::PlusSign)
+                .accessibility_label("Link to a site")
+                .tooltip("Link to a site"),
+        )
+        .content(move |_, _, cx| {
+            let popover = cx.entity().downgrade();
+            div()
+                .w(px(160.))
+                .flex()
+                .flex_col()
+                .children(sites.iter().map(|&site| {
+                    let (popover, id) = (popover.clone(), game_id.clone());
+                    common::menu_row(SharedString::from(format!("link-add-{}", site.as_str())), cx)
+                        .test_support()
+                        .child(common::site_logo(site.as_str(), true).size(px(16.)))
+                        .child(site.label())
+                        .on_click(move |_, window, cx| {
+                            popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
+                            crate::ui::metadata_dialog::open(id.clone(), site, window, cx);
+                        })
+                }))
+                .into_any_element()
+        })
+        .into_any_element()
 }
 
 /// One line per launch, in the past tense once it is over.
