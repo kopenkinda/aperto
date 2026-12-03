@@ -1,14 +1,17 @@
-//! Bootstrap: app menu and keys, `aperto://` links, notifications, stepping aside while games
+//! Bootstrap: app menu and keys, `aperto://` and `f95zone-library://` links, notifications, stepping aside while games
 //! run, and quitting (cookbook §2-4, §12-14; Electron `main.ts`). Owner: platform.
 //!
 //! Single instance comes from LaunchServices: a bundled app runs once, and opening it again
 //! (Finder, Dock, Spotlight, a link) reaches `on_reopen`/`on_open_urls` here.
 
 use aperto_app::state::AppState;
+use aperto_app::ui::f95_link;
 use aperto_app::window::{self, Windows};
 use aperto_app::{platform, theme};
 use aperto_core::Aperto;
 use aperto_core::launch::{self, Via, shortcuts};
+use aperto_core::model::Site;
+use aperto_core::stores;
 use futures::StreamExt as _;
 use gpui_kit::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -177,32 +180,71 @@ fn quit(cx: &mut App) {
     }
 }
 
-/// `aperto://play/<id>` from shortcuts and Spotlight starts the game (through Steam when Steam
-/// installed it, like Play). Other links are ignored, and so is every link when the library
-/// failed to load (`command` then fails without running anything).
+/// Links Aperto answers; others are ignored. Every link is ignored when the library failed to
+/// load (`command` then fails without running anything).
 fn open_links(urls: Vec<String>, cx: &mut App) {
-    let state = AppState::global(cx);
-    for id in urls.iter().filter_map(|url| shortcuts::parse_link(url)) {
-        let task = state.update(cx, |state, cx| {
-            state.command(cx, move |core| {
-                Ok(launch::launch(core, &id, Via::Steam)
-                    .err()
-                    .filter(|error| !aperto_core::error::is_cancelled(error))
-                    .map(|error| link_failure(core, &id, &error)))
-            })
-        });
-        cx.spawn(async move |cx| {
-            if let Ok(Some((message, detail))) = task.await {
-                cx.update(|cx| {
-                    window::with_main_window(cx, move |window, cx| {
-                        // The alert stays up on its own; nothing waits for its answer.
-                        drop(window.prompt(PromptLevel::Warning, &message, detail.as_deref(), &["OK"], cx));
-                    })
-                });
-            }
-        })
-        .detach();
+    for url in urls {
+        if let Some(id) = shortcuts::parse_link(&url) {
+            play(id, cx);
+        } else if let Some(thread) = shortcuts::parse_f95_link(&url) {
+            show_thread(thread, cx);
+        }
     }
+}
+
+/// `aperto://play/<id>` from shortcuts and Spotlight starts the game (through Steam when Steam
+/// installed it, like Play).
+fn play(id: String, cx: &mut App) {
+    let state = AppState::global(cx);
+    let task = state.update(cx, |state, cx| {
+        state.command(cx, move |core| {
+            Ok(launch::launch(core, &id, Via::Steam)
+                .err()
+                .filter(|error| !aperto_core::error::is_cancelled(error))
+                .map(|error| link_failure(core, &id, &error)))
+        })
+    });
+    cx.spawn(async move |cx| {
+        if let Ok(Some((message, detail))) = task.await {
+            cx.update(|cx| {
+                window::with_main_window(cx, move |window, cx| {
+                    // The alert stays up on its own; nothing waits for its answer.
+                    drop(window.prompt(PromptLevel::Warning, &message, detail.as_deref(), &["OK"], cx));
+                })
+            });
+        }
+    })
+    .detach();
+}
+
+/// `f95zone-library://thread/<id>` from F95zone's "Open in F95zone Library" buttons shows the
+/// library game linked to that thread, else asks which game to link it to.
+fn show_thread(thread: String, cx: &mut App) {
+    window::open_main(cx);
+    cx.activate(true);
+    let state = AppState::global(cx);
+    let task = state.update(cx, |state, cx| {
+        state.command(cx, move |core| {
+            let library = core.library();
+            let linked = library.listed().find(|game| game.link(Site::F95).is_some_and(|link| link.id == thread));
+            let linked = linked.map(|game| game.id.clone());
+            // What F95zone says names the game in the question; it isn't asked for a linked game.
+            let details = linked.is_none().then(|| {
+                stores::f95::details(core, &thread)
+                    .inspect_err(|error| log::warn!("Could not read F95zone thread {thread}: {error:#}"))
+                    .ok()
+            });
+            Ok((thread, linked, details.flatten()))
+        })
+    });
+    cx.spawn(async move |cx| {
+        let Ok((thread, linked, details)) = task.await else { return };
+        cx.update(|cx| match linked {
+            Some(id) => state.update(cx, |state, cx| state.select(Some(id), cx)),
+            None => f95_link::ask(thread, details, cx),
+        });
+    })
+    .detach();
 }
 
 /// The alert for a link whose game could not start: its message and detail (Electron copy). A

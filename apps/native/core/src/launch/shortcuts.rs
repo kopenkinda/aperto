@@ -1,4 +1,6 @@
-//! `aperto://play/<id>` links and Spotlight shortcuts (spec: launch.md §10). Owner: launch.
+//! `aperto://play/<id>` links and Spotlight shortcuts (spec: launch.md §10), and the
+//! `f95zone-library://thread/<id>` links of F95zone's "Open in F95zone Library" buttons, which
+//! Aperto answers because the official app has no macOS build. Owner: launch.
 
 use crate::Aperto;
 use crate::error::Result;
@@ -19,6 +21,19 @@ pub fn parse_link(url: &str) -> Option<String> {
     static LINK: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)^aperto://play/([a-f0-9-]{36})/?$").unwrap());
     LINK.captures(url.trim()).map(|captures| captures[1].to_lowercase())
+}
+
+/// The thread id of an F95zone Library link (`f95zone-library://thread/<id>`, trailing slash
+/// or query allowed). Other links under that scheme are logged and ignored.
+pub fn parse_f95_link(url: &str) -> Option<String> {
+    static LINK: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)^f95zone-library://thread/([0-9]+)/?(?:[?#].*)?$").unwrap());
+    let url = url.trim();
+    let id = LINK.captures(url).map(|captures| captures[1].to_string());
+    if id.is_none() && url.to_lowercase().starts_with("f95zone-library:") {
+        log::warn!("Ignoring an F95zone Library link Aperto doesn't know: {url}");
+    }
+    id
 }
 
 /// Makes `~/Applications/Aperto Games/<name>.app` that opens the play link; returns its path
@@ -124,6 +139,16 @@ mod tests {
         assert_eq!(parse_link(&format!(" APERTO://play/{}/ ", ID.to_uppercase())).as_deref(), Some(ID));
         assert_eq!(parse_link("aperto://play/not-a-game"), None);
         assert_eq!(parse_link(&format!("https://example.com/play/{ID}")), None);
+    }
+
+    #[test]
+    fn reads_f95zone_thread_links_only() {
+        assert_eq!(parse_f95_link("f95zone-library://thread/234261").as_deref(), Some("234261"));
+        assert_eq!(parse_f95_link("f95zone-library://thread/234261/").as_deref(), Some("234261"));
+        assert_eq!(parse_f95_link("f95zone-library://thread/234261?from=site").as_deref(), Some("234261"));
+        for garbage in ["f95zone-library://thread/abc", "f95zone-library://game/234261", "aperto://thread/234261"] {
+            assert_eq!(parse_f95_link(garbage), None, "{garbage}");
+        }
     }
 
     #[cfg(target_os = "macos")]

@@ -228,6 +228,19 @@ fn capture_every_state() {
         s.animate();
         None
     });
+    shoot("f95-link-dialog", &|s| {
+        // As an F95zone Library link for a thread no game is linked to asks, with the best name
+        // match chosen.
+        let details = aperto_core::stores::f95::Details {
+            name: "Lantern Story".into(),
+            version: Some("v0.9.2".into()),
+            developer: Some("Lamplight Games".into()),
+            ..Default::default()
+        };
+        s.cx.update(|cx| aperto_app::ui::f95_link::ask("234261".into(), Some(details), cx));
+        s.animate();
+        None
+    });
     shoot("hover-header", &|s| {
         s.select("Lantern Story");
         // Over the game's name: inside the header, above the action bar.

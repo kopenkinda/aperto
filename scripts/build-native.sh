@@ -16,7 +16,9 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/aperto "$app/Contents/MacOS/Aperto"
 # The bundle identifier is the Electron app's: sign.py signs only Aperto, and macOS keeps
-# notification permission and the aperto:// links with the app, not the build.
+# notification permission and the aperto:// links with the app, not the build. F95zone's
+# "Open in F95zone Library" buttons open f95zone-library:// links, which Aperto answers because
+# the official app has no macOS build.
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -38,6 +40,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <dict>
       <key>CFBundleURLName</key><string>Aperto link</string>
       <key>CFBundleURLSchemes</key><array><string>aperto</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleURLName</key><string>F95zone Library link</string>
+      <key>CFBundleURLSchemes</key><array><string>f95zone-library</string></array>
     </dict>
   </array>
   <key>LSMinimumSystemVersion</key><string>14.0</string>

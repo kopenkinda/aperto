@@ -59,6 +59,7 @@ pub struct Hit {
 pub struct Details {
     pub name: String,
     pub version: Option<String>,
+    pub developer: Option<String>,
     /// Normalized.
     pub tags: Vec<String>,
     /// Cover image URL, only on `https://f95zone.to` or a subdomain, no port.
@@ -339,6 +340,7 @@ fn parse_game(json: &str) -> Option<Details> {
     Some(Details {
         name,
         version: text(&game["version"]).filter(|version| !version.is_empty()),
+        developer: game["developer"].as_str().map(decode).filter(|developer| !developer.is_empty()),
         tags: normalize_tags(&tags),
         cover: cover["url"].as_str().or(cover.as_str()).and_then(cover_url),
         status,
@@ -987,6 +989,7 @@ mod tests {
             Details {
                 name: "Noxian Nights".into(),
                 version: Some("v1.2.4".into()),
+                developer: Some("Hreinn Games".into()),
                 tags: vec!["2d game".into(), "point & click".into()],
                 cover: Some("https://attachments.f95zone.to/2020/01/1_cover.png".into()),
                 status: Some(GameStatus::Completed),
