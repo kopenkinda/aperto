@@ -12,9 +12,9 @@
 //! appearance blurs the desktop behind the window, and native views sit behind GPUI's one Metal
 //! layer, so an NSVisualEffectView cannot go between the page and the dialog). 10% black alone
 //! leaves the page sharp and as bright as before; measured on the remove-dialog pair, the blur
-//! brings the page's brightest text from 250 to about 148 while flat areas lose only 10%. 40%
-//! black matches the text (250 to 150), which is what makes the page read as a backdrop, at the
-//! cost of a darker banner.
+//! brings the page's brightest text from 250 to about 148 while flat areas lose only 10%. 25%
+//! black splits the difference: the page reads as dimmed behind the dialog without the banner
+//! and backgrounds going dark (40% read as blacked out next to Electron).
 
 use aperto_core::model::TagColor;
 use gpui_kit::base::{Root, RootPlugin};
@@ -79,7 +79,7 @@ const APERTO_THEME: &str = r##"{
       "chart.3": "#525252",
       "chart.4": "#404040",
       "chart.5": "#262626",
-      "overlay": "#00000066"
+      "overlay": "#00000040"
     }
   }]
 }"##;
