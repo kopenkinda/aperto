@@ -112,6 +112,8 @@ pub struct GamePage {
     saved_name: String,
     flags: Entity<TextareaState>,
     saved_flags: String,
+    /// The flags field's height once its grip was dragged.
+    flags_height: Option<Pixels>,
     tags: Entity<TagEditor>,
     saved_tags: Vec<String>,
     runtime: Picker,
@@ -127,6 +129,8 @@ pub struct GamePage {
     was_running: bool,
     artwork: Option<Artwork>,
     tag_line_width: Rc<Cell<Pixels>>,
+    /// The header's title row, which decides whether the tracked title fits on one line.
+    title_width: Rc<Cell<Pixels>>,
     expanded: HashSet<String>,
     delete_menu: bool,
     artwork_url: Entity<InputState>,
@@ -236,6 +240,7 @@ impl GamePage {
             saved_name: String::new(),
             flags,
             saved_flags: String::new(),
+            flags_height: None,
             tags,
             saved_tags: Vec::new(),
             runtime,
@@ -249,6 +254,7 @@ impl GamePage {
             was_running: false,
             artwork: None,
             tag_line_width: Rc::new(Cell::new(px(0.))),
+            title_width: Rc::new(Cell::new(px(0.))),
             expanded: HashSet::new(),
             delete_menu: false,
             artwork_url,
@@ -415,6 +421,7 @@ impl GamePage {
         self.engine = None;
         self.rating = None;
         self.expanded.clear();
+        self.flags_height = None;
         self.delete_menu = false;
         self.artwork = None;
         self.saved_name = game.name.clone();
