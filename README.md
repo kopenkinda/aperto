@@ -64,6 +64,7 @@ Sign in under Settings, Accounts, then open your games from there or from the + 
 - **Epic Games** signs in on Epic's own page and installs through [Legendary](https://github.com/derrod/legendary), the open-source Epic client. Aperto downloads its own verified copy of Legendary and keeps its own Legendary sign-in. Games that check Epic's servers when they start may not run outside Epic.
 - **GOG** signs in on GOG's own page. Aperto unpacks Mac installers without running them and runs Windows installers silently in the default CrossOver bottle. Either way the game lands in the games folder.
 - **itch.io** signs in with an API key from its API keys page. Aperto downloads the Mac build when there is one, else the Windows or web build.
+- **F95zone** appears with Adult sexual content on, and signs in on f95zone.to in your browser through F95zone's own sign-in, which names F95zone Library. Signed in, the link dialog searches F95zone and games are matched to their threads. F95zone has no downloads; "Open in F95zone Library" buttons on its threads open the game in Aperto.
 - **DLsite** appears with Adult sexual content on, and signs in on DLsite's own page. Aperto lists the games among your purchases and downloads them into the games folder. Large works come in parts; joining them needs 7-Zip from Homebrew (`brew install sevenzip`).
 
 Aperto links each downloaded game to its store page and adds the page's tags and banner. With Adult sexual content off, the Steam list leaves out games Steam marks as having it. GOG and itch.io do not mark adult games reliably, so their lists show everything.
@@ -78,33 +79,34 @@ A game's page links it to Steam, GOG, and itch.io, and to F95zone and DLsite onc
 
 In Settings, rename, recolor, merge, or delete tags across the library. Blocked tags are removed from every game and never added again; one click blocks every tag only one game has.
 
-With Adult sexual content on, Aperto compares each game's version twice a day, read from its folder name, with its F95zone thread. Outdated games get a marker in the list and a link to the thread.
+Aperto checks for new versions twice a day, or when you press Check now in Settings. A game from itch.io is compared with its newest upload, and its page gets an Update button that downloads it, moves the saves kept in the game's folder across, and keeps the old copy until you trash it. With Adult sexual content on, games linked to F95zone are compared with their thread. Outdated games get a marker in the list.
+
+## Archives
+
+With [Press](https://github.com/kopenkinda/press) installed, zip, 7z, and rar archives in the games folder show in the list as archived games. Unarchive extracts one beside the archive with Press's 7-Zip and adds the game; the archive itself is kept. When a folder you bring in looks like a game already in the library, Aperto asks whether it updates that game or is a separate one.
 
 ## Build and sign
 
-Requires an Apple silicon Mac, macOS 14 or later, Xcode, Node.js 22.12 or newer, pnpm through Corepack, and Python 3. Run from the cloned repository:
+Requires an Apple silicon Mac, macOS 14 or later, Rust, Xcode, and Python 3. Run from the cloned repository:
 
 ```sh
-pnpm install
 ./scripts/run.sh
 ```
 
-This builds the native app, signs it, installs it into `/Applications/Aperto.app`, and launches it. The marketing site lives in `apps/web`; `pnpm --filter @aperto/web dev` serves it locally. `./scripts/build.sh` still builds and signs the Electron app in `apps/desktop` without installing it, and `pnpm dev` runs it. CrossOver is only needed for Windows games.
+This builds the app, signs it, installs it into `/Applications/Aperto.app`, and launches it. `./scripts/build-native.sh` builds and signs `apps/native/dist/Aperto.app` without installing it. CrossOver is only needed for Windows games.
 
 Signing is automatic. The first build creates your own self-signed development certificate in a private keychain under `~/Library/Application Support/Aperto/Signing`. Later builds reuse it. Keep that directory private and intact. No paid Apple Developer account or notarization is needed for this local build. The scripts do not change system certificate trust or your default keychain.
 
-## Native app
+## Development
 
-`apps/native` is a rewrite of the app in Rust with [GPUI](https://www.gpui.rs), meant to look and behave the same. It needs Rust, Xcode, and Python 3, but not Node.js. To work on it against a throwaway library rather than your own:
+The app is Rust with [GPUI](https://www.gpui.rs): `apps/native/core` holds all behavior and `apps/native/app` the interface. To work on it against a throwaway library rather than your own:
 
 ```sh
 APERTO_DATA_DIR=$PWD/.scratch/data cargo run -p aperto
 cargo test --workspace
 ```
 
-`./scripts/run.sh` installs it. `./scripts/build-native.sh` only builds `apps/native/dist/Aperto.app` and signs it with the same certificate as above. Notifications and `aperto://` links only work from the built app, not from `cargo run`.
-
-Its icons are the [Hugeicons](https://hugeicons.com) free set (MIT), copied from `@hugeicons/core-free-icons` by `node scripts/hugeicons.mjs` into `apps/native/app/assets/icons/hugeicons`.
+Notifications and `aperto://` links only work from the built app, not from `cargo run`. The icons are the [Hugeicons](https://hugeicons.com) free set (MIT). The marketing site lives in `apps/web` and needs Node.js 22.12 or newer with pnpm: `pnpm install`, then `pnpm dev`.
 
 ## Data
 

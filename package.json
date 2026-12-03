@@ -8,10 +8,8 @@
   },
   "scripts": {
     "start": "./scripts/run.sh",
-    "build:app": "./scripts/build.sh",
-    "icon": "swift scripts/icon.swift",
     "build": "pnpm --recursive build",
-    "dev": "pnpm --filter @aperto/desktop dev",
+    "dev": "pnpm --filter @aperto/web dev",
     "format": "pnpm --recursive format",
     "format:check": "pnpm --recursive format:check",
     "lint": "pnpm --recursive lint",

@@ -1,4 +1,4 @@
-# Aperto native (Rust + GPUI). The Electron app in apps/desktop is the reference.
+# Aperto (Rust + GPUI).
 # Only the integrator edits this file and the two crate manifests; see .scratch/rewrite/CONTRACT.md.
 [workspace]
 resolver = "3"

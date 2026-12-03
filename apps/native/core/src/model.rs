@@ -1,4 +1,4 @@
-//! library.json, wire-compatible with the Electron app (`apps/desktop/src/model.ts`), and the pure
+//! library.json, wire-compatible with the earlier Electron app, and the pure
 //! functions over it that the UI and every core module share.
 //!
 //! Compatibility rules:
