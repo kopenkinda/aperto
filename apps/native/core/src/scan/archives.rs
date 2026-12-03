@@ -12,6 +12,7 @@ use super::names::{readable_name, versioned_name};
 use super::within;
 use crate::Aperto;
 use crate::error::{Cancelled, Context, Result, anyhow, bail};
+use crate::library::LookAlike;
 use crate::model::compare_text;
 use crate::store::home;
 use crate::task::{Cancel, OnProgress, Progress};
@@ -146,14 +147,11 @@ fn unarchive_locked(
         let Some(copy) = copy else {
             bail!("{name} was unarchived to {folder_text}, but Aperto found no game it can run in it.")
         };
-        // A fingerprint match only looks like a copy, so the folder stays for the user to decide.
-        if library.game(&copy.id).is_none_or(|game| game.removed) {
-            bail!("{name} holds a copy of {}, which you removed from your library.", copy.of)
+        // A fingerprint match only looks like a copy, so the folder stays and the user decides.
+        match LookAlike::of(copy, library, Some(archive)) {
+            Some(look) => Err(look.into()),
+            None => bail!("{name} holds a copy of {}, which you removed from your library.", copy.of),
         }
-        bail!(
-            "{name} was unarchived to {folder_text}, but it looks like {}, which is already in your library.",
-            copy.of
-        )
     });
     super::refresh_archives(core);
     recorded

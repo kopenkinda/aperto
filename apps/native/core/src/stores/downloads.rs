@@ -4,6 +4,7 @@
 use super::{OwnedGame, dlsite, epic, gog, itch, steam};
 use crate::Aperto;
 use crate::error::{Cancelled, Result, anyhow, bail};
+use crate::library::LookAlike;
 use crate::meta::artwork::{self, ArtworkSource};
 use crate::model::{Slot, StoreSite, allowed_tags};
 use crate::task::{Cancel, OnProgress, Progress};
@@ -115,7 +116,7 @@ pub fn download_owned(core: &Aperto, store: StoreSite, id: &str) -> Result<()> {
     match result {
         // Stopped by the user, which needs no message.
         Err(_) if cancel.is_cancelled() => Err(Cancelled.into()),
-        Err(error) if store != StoreSite::Steam => {
+        Err(error) if store != StoreSite::Steam && !error.is::<LookAlike>() => {
             core.notifier.notify(format!("{} could not download", game.title), error.to_string());
             Err(error)
         }
@@ -175,16 +176,23 @@ fn fetch(
         library.listed().filter(|item| Path::new(&item.folder).starts_with(&real)).map(|item| item.id.clone()).collect()
     });
     // A copy of a game the library already has (often one the user removed but kept on disk). It
-    // only looks the same, so the folder stays for the user to decide.
+    // only looks the same, so the folder stays and the user decides.
     let copy =
         report.iter().flat_map(|report| &report.duplicates).find(|copy| Path::new(&copy.folder).starts_with(&real));
     if found.is_empty()
         && let Some(copy) = copy
     {
-        let removed = core.store.read(|library| library.game(&copy.id).is_some_and(|item| item.removed));
+        if let Some(look) = core.store.read(|library| LookAlike::of(copy, library, None)) {
+            core.notifier.notify(format!("{} downloaded", game.title), look.to_string());
+            return Err(look.into());
+        }
         let _ = Command::new("/usr/bin/open").arg("-R").arg(&destination).status();
-        let state = if removed { "which you removed from your library" } else { "which is already in your library" };
-        bail!("{} downloaded to {}, but it looks like {}, {state}.", game.title, destination.display(), copy.of);
+        bail!(
+            "{} downloaded to {}, but it looks like {}, which you removed from your library.",
+            game.title,
+            destination.display(),
+            copy.of
+        );
     }
     if found.is_empty() {
         let _ = Command::new("/usr/bin/open").arg("-R").arg(&destination).status();

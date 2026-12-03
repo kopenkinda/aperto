@@ -5,6 +5,7 @@ use super::GamePage;
 use crate::theme::Type as _;
 use crate::ui::common::{self, Button, Hugeicon};
 use aperto_core::Cancel;
+use aperto_core::library::LookAlike;
 use aperto_core::model;
 use aperto_core::scan::archives::{ArchivedEntry, PasswordNeeded};
 use aperto_core::task::Progress;
@@ -246,14 +247,15 @@ impl GamePage {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.archive = ArchiveJob::default();
-                match result {
+                match result.map_err(|error| error.downcast::<LookAlike>()) {
                     Ok(game) => {
                         if let Some(id) = game {
                             this.state.update(cx, |state, cx| state.select(Some(id), cx));
                         }
                     }
-                    Err(error) if error.is::<PasswordNeeded>() => this.ask_password(archive, window, cx),
-                    Err(error) if !aperto_core::error::is_cancelled(&error) => {
+                    Err(Ok(look)) => crate::ui::look_alike::ask(look, cx),
+                    Err(Err(error)) if error.is::<PasswordNeeded>() => this.ask_password(archive, window, cx),
+                    Err(Err(error)) if !aperto_core::error::is_cancelled(&error) => {
                         this.archive.error = Some((archive, error.to_string()))
                     }
                     Err(_) => {}

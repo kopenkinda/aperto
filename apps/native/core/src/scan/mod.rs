@@ -304,6 +304,26 @@ fn discover(
     })
 }
 
+/// The library record for the game in `folder`, named as a scan of the games folder (else of
+/// its parent) would name it. Not written.
+pub(crate) fn new_game_in(core: &Aperto, folder: &Path) -> Option<Game> {
+    let candidate = detect_game(folder)?;
+    let library = core.library();
+    let games_folder = library.games_folder.as_ref().and_then(|top| fs::canonicalize(top).ok());
+    let top = match games_folder {
+        Some(top) if candidate.folder.starts_with(&top) => top,
+        _ => candidate.folder.parent().unwrap_or(&candidate.folder).to_path_buf(),
+    };
+    let base = match candidate.name.as_str() {
+        "" => candidate.folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        name => name.to_string(),
+    };
+    let name = names::versioned_name(&base, &candidate.folder, &top);
+    let latest =
+        library.runtimes.iter().map(|runtime| &runtime.version).max_by(|a, b| model::compare_versions(a, b)).cloned();
+    Some(new_game(candidate, name, latest))
+}
+
 /// The library record of a newly found game.
 fn new_game(candidate: Candidate, name: String, latest_runtime: Option<String>) -> Game {
     let link = |id: &str| {

@@ -203,6 +203,18 @@ fn capture_every_state() {
         s.with(|window, cx| click_at(window, window.find_by_label("Edit horror").bounds().center(), cx));
         None
     });
+    shoot("lookalike-dialog", &|s| {
+        s.select("Lantern Story");
+        let look = aperto_core::library::LookAlike {
+            folder: "/Games/Lantern_Story-1.2".into(),
+            game_id: LANTERN.into(),
+            game_name: "Lantern Story".into(),
+            source_archive: None,
+        };
+        s.cx.update(|cx| aperto_app::ui::look_alike::ask(look, cx));
+        s.animate();
+        None
+    });
     shoot("hover-header", &|s| {
         s.select("Lantern Story");
         // Over the game's name: inside the header, above the action bar.

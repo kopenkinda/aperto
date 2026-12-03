@@ -8,6 +8,7 @@ use crate::theme::{Type as _, palette};
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::accounts::AccountState;
+use aperto_core::library::LookAlike;
 use aperto_core::model::{self, StoreSite};
 use aperto_core::stores::{self, OwnedGame, Platform};
 use aperto_core::windows::rating::CrossoverRating;
@@ -186,10 +187,13 @@ impl AddGames {
             let job = state.update(cx, |state, cx| {
                 state.command(cx, move |core| aperto_core::library::add_games_from(core, &folder))
             });
-            if let Err(error) = job.await
-                && let Some(message) = widgets::shown_error(&error)
-            {
-                handle.update(cx, |_, window, cx| window.push_notification(message, cx)).ok();
+            match job.await {
+                Ok(looks) => cx.update(|cx| looks.into_iter().for_each(|look| super::look_alike::ask(look, cx))),
+                Err(error) => {
+                    if let Some(message) = widgets::shown_error(&error) {
+                        handle.update(cx, |_, window, cx| window.push_notification(message, cx)).ok();
+                    }
+                }
             }
         })
         .detach();
@@ -315,11 +319,20 @@ impl AddGames {
                         .disabled(site != StoreSite::Steam && !has_folder)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let id = id.clone();
+                            // A download that looks like a listed game is asked about, not shown as
+                            // an error, in the main window even when Add games has closed meanwhile.
                             widgets::run(
                                 &this.task,
                                 cx,
-                                move |core| stores::downloads::download_owned(core, site, &id),
-                                |_, _| {},
+                                move |core| match stores::downloads::download_owned(core, site, &id) {
+                                    Ok(()) => Ok(None),
+                                    Err(error) => error.downcast::<LookAlike>().map(Some),
+                                },
+                                |look, cx| {
+                                    if let Some(look) = look {
+                                        super::look_alike::ask(look, cx);
+                                    }
+                                },
                             );
                         }))
                         .into_any_element()

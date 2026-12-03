@@ -380,8 +380,93 @@ pub fn relink(core: &Aperto, id: &str, folder: &Path) -> Result<()> {
 }
 
 /// Adds the games found in a folder the user picked ("From a folder…"), restoring removed ones.
-pub fn add_games_from(core: &Aperto, folder: &Path) -> Result<scan::ScanReport> {
-    scan::scan_folder(core, folder, ScanOptions { restore_removed: true, requested: true })
+/// Returns the folders in it that look like listed games, for the UI to ask about.
+pub fn add_games_from(core: &Aperto, folder: &Path) -> Result<Vec<LookAlike>> {
+    add_from(core, folder, scan::installed_games)
+}
+
+/// [`add_games_from`] with the games installed outside the folder supplied (tests).
+fn add_from(core: &Aperto, folder: &Path, installed: fn() -> Vec<scan::Candidate>) -> Result<Vec<LookAlike>> {
+    let options = ScanOptions { restore_removed: true, requested: true };
+    let report = scan::scan_with(core, Some(folder), options, installed)?;
+    let top = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()).to_string_lossy().into_owned();
+    let library = core.library();
+    Ok(report
+        .duplicates
+        .iter()
+        .filter(|copy| within(&copy.folder, &top))
+        .filter_map(|copy| LookAlike::of(copy, &library, None))
+        .collect())
+}
+
+/// A folder the user brought in (From a folder…, Unarchive, a store download) that looks like a
+/// listed game: same name, version and game data. Scans skip it; the UI asks instead whether it
+/// updates that game ([`update_from`]) or is added on its own ([`add_separately`]). Also the
+/// error unarchiving and downloading return, so the UI can downcast it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookAlike {
+    /// The game's folder inside what was brought in.
+    pub folder: PathBuf,
+    pub game_id: String,
+    pub game_name: String,
+    /// The Press archive it came from, recorded on the game that gets the folder.
+    pub source_archive: Option<PathBuf>,
+}
+
+impl LookAlike {
+    /// The question about a copy a scan skipped; `None` when the game it copies was removed (the
+    /// callers keep their own message for that).
+    pub(crate) fn of(copy: &scan::Duplicate, library: &model::Library, source_archive: Option<&Path>) -> Option<Self> {
+        let game = library.game(&copy.id).filter(|game| !game.removed)?;
+        Some(Self {
+            folder: PathBuf::from(&copy.folder),
+            game_id: game.id.clone(),
+            game_name: game.name.clone(),
+            source_archive: source_archive.map(Path::to_path_buf),
+        })
+    }
+}
+
+impl std::fmt::Display for LookAlike {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let folder = self.folder.file_name().unwrap_or_default().to_string_lossy();
+        write!(f, "{folder} looks like {}, which is already in your library.", self.game_name)
+    }
+}
+
+impl std::error::Error for LookAlike {}
+
+/// "Update <Game>": points the game at the new folder, keeping its id, settings, tags, history
+/// and artwork; the old folder is left as it is. Returns the game's id.
+pub fn update_from(core: &Aperto, look: &LookAlike) -> Result<String> {
+    relink(core, &look.game_id, &look.folder)?;
+    if let Some(archive) = &look.source_archive {
+        core.store.update(|library| {
+            library.game_mut(&look.game_id).ok_or_else(|| anyhow!(GONE))?.source_archive =
+                Some(archive.to_string_lossy().into_owned());
+            Ok(())
+        })?;
+        scan::refresh_archives(core);
+    }
+    Ok(look.game_id.clone())
+}
+
+/// "Add as a separate game": adds the new folder as a game of its own. Returns its id.
+pub fn add_separately(core: &Aperto, look: &LookAlike) -> Result<String> {
+    let Some(mut game) = scan::new_game_in(core, &look.folder) else {
+        bail!("Aperto found no game it can run in {}.", look.folder.display());
+    };
+    game.source_archive = look.source_archive.as_ref().map(|archive| archive.to_string_lossy().into_owned());
+    let id = game.id.clone();
+    core.store.update(|library| {
+        if library.games.iter().any(|other| other.root == game.root) {
+            bail!("That folder already belongs to another game reference.");
+        }
+        library.games.push(game);
+        Ok(())
+    })?;
+    scan::refresh_archives(core);
+    Ok(id)
 }
 
 #[cfg(test)]
@@ -508,6 +593,74 @@ mod tests {
         let ember = named("Ember");
         crate::settings::set_games_folder(&core, Some(ember.folder.clone())).unwrap();
         assert!(folder_to_trash(&core, &ember.id).unwrap_err().to_string().contains("will not move"));
+    }
+
+    /// Moon Road in the library with a tag and a launch, and a copy of it brought in with "From a
+    /// folder…": the question about the copy.
+    fn look_alike(core: &Aperto, base: &Path) -> (model::Game, LookAlike) {
+        let moon = serde_json::json!({"gameTitle": "Moon Road"});
+        write_game(&base.join("old/Moon Road"), moon.clone());
+        let game = import(core, &base.join("old"));
+        set_tags(core, &game.id, &["rpg".into()]).unwrap();
+        let launch = serde_json::json!({"id": "l1", "gameId": game.id, "runtime": "0.90.0",
+            "startedAt": "2026-01-01T00:00:00.000Z", "flags": [], "endedAt": "2026-01-01T01:00:00.000Z",
+            "outcome": "ended", "detail": "", "log": ""});
+        core.store
+            .update(|library| {
+                library.launches.push(serde_json::from_value(launch).unwrap());
+                Ok(())
+            })
+            .unwrap();
+        write_game(&base.join("new/Moon Road"), moon);
+        let looks = add_from(core, &base.join("new"), scan::tests::none).unwrap();
+        let folder = base.join("new/Moon Road");
+        let expected =
+            LookAlike { folder, game_id: game.id.clone(), game_name: "Moon Road".into(), source_archive: None };
+        assert_eq!(looks, std::slice::from_ref(&expected));
+        assert_eq!(expected.to_string(), "Moon Road looks like Moon Road, which is already in your library.");
+        (core.game(&game.id).unwrap(), expected)
+    }
+
+    #[test]
+    fn asking_about_a_look_alike_changes_nothing() {
+        let (_dir, core, base) = open();
+        let (game, _) = look_alike(&core, &base);
+        assert_eq!(core.library().games, [game]);
+        assert!(base.join("old/Moon Road/package.json").exists() && base.join("new/Moon Road/package.json").exists());
+    }
+
+    #[test]
+    fn updating_a_game_from_a_look_alike_keeps_it_and_points_it_at_the_new_folder() {
+        let (_dir, core, base) = open();
+        let (game, look) = look_alike(&core, &base);
+        assert_eq!(update_from(&core, &look).unwrap(), game.id);
+        let library = core.library();
+        assert_eq!(library.games.len(), 1);
+        let updated = &library.games[0];
+        assert_eq!((&updated.id, &updated.tags), (&game.id, &game.tags));
+        assert_eq!(updated.folder, base.join("new/Moon Road").to_string_lossy());
+        assert_eq!(library.launches.len(), 1);
+        assert!(base.join("old/Moon Road/package.json").exists());
+    }
+
+    #[test]
+    fn updating_from_an_unarchived_look_alike_records_its_archive() {
+        let (_dir, core, base) = open();
+        let (game, look) = look_alike(&core, &base);
+        let archive = base.join("Moon Road.zip");
+        update_from(&core, &LookAlike { source_archive: Some(archive.clone()), ..look }).unwrap();
+        assert_eq!(core.game(&game.id).unwrap().source_archive.as_deref(), Some(archive.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_look_alike_can_be_added_as_a_separate_game() {
+        let (_dir, core, base) = open();
+        let (game, look) = look_alike(&core, &base);
+        let id = add_separately(&core, &look).unwrap();
+        assert_ne!(id, game.id);
+        assert_eq!(core.game(&game.id).unwrap(), game);
+        assert_eq!(core.game(&id).unwrap().folder, base.join("new/Moon Road").to_string_lossy());
+        assert_eq!(core.library().listed().count(), 2);
     }
 
     #[test]

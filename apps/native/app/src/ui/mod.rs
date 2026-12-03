@@ -4,6 +4,7 @@ pub mod add_games;
 pub mod common;
 pub mod downloads;
 pub mod game_page;
+pub mod look_alike;
 pub mod main_window;
 pub mod metadata_dialog;
 pub mod settings;
