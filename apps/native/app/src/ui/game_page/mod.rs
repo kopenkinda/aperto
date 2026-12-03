@@ -142,6 +142,8 @@ pub struct GamePage {
     pending_delete: Option<(String, DeleteMode)>,
     archive: archive::ArchiveJob,
     archive_size: archive::ArchiveSize,
+    /// Games whose itch.io update is downloading (their Update buttons are off).
+    updating: HashSet<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -265,6 +267,7 @@ impl GamePage {
             pending_delete: None,
             archive: archive::ArchiveJob::default(),
             archive_size: archive::ArchiveSize::default(),
+            updating: HashSet::new(),
             _subscriptions: subscriptions,
         };
         page.sync(window, cx);

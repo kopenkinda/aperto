@@ -5,10 +5,11 @@ use super::{OwnedGame, Platform};
 use crate::Aperto;
 use crate::accounts::AccountState;
 use crate::error::{Context, Result, anyhow, bail};
-use crate::model::{StoreSite, format_size};
+use crate::model::{self, StoreSite, format_size};
 use crate::net;
 use crate::task::{Cancel, OnProgress, Progress};
 use serde_json::Value;
+use std::cmp::Ordering;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -61,20 +62,43 @@ pub fn owned_games(core: &Aperto, generation: u64) -> Result<Vec<OwnedGame>> {
     Ok(games)
 }
 
-/// Downloads the best upload (Mac, then Windows, then web; no demos) into `staging`; returns the
-/// downloaded file.
+/// The build itch.io offers now of the owned game linked to `page` (`dev.itch.io/game`), picked
+/// as [`download`] picks it: the owned game and the build's version, if it says one. `None` when
+/// the account does not own a game at that page.
+pub fn latest(core: &Aperto, page: &str, first: Option<Platform>) -> Result<Option<(OwnedGame, Option<String>)>> {
+    let page = page_id(page);
+    let owned = super::owned_games(core, StoreSite::Itch)?;
+    let Some(game) = owned.into_iter().find(|game| page_id(&game.page) == page) else { return Ok(None) };
+    let generation = core.accounts.generation(StoreSite::Itch);
+    let uploads = uploads(core, generation, &game)?;
+    // A game with nothing to download has no version to offer either.
+    let version = choose_upload(&uploads, &game.title, first).ok().and_then(|upload| upload.version);
+    Ok(Some((game, version)))
+}
+
+/// A page link without scheme, trailing slash or case.
+fn page_id(page: &str) -> String {
+    page.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_lowercase()
+}
+
+fn uploads(core: &Aperto, generation: u64, game: &OwnedGame) -> Result<Value> {
+    let key = key(core)?;
+    call(core, Some(generation), &key, &format!("/games/{}/uploads?download_key_id={}", game.game_id, game.id))
+}
+
+/// Downloads the best upload (`first`, then Mac, then Windows, then web; no demos) into
+/// `staging`; returns the downloaded file.
 pub fn download(
     core: &Aperto,
     game: &OwnedGame,
+    first: Option<Platform>,
     staging: &Path,
     cancel: &Cancel,
     on_progress: OnProgress,
 ) -> Result<PathBuf> {
     let generation = core.accounts.generation(StoreSite::Itch);
     let key = key(core)?;
-    let uploads =
-        call(core, Some(generation), &key, &format!("/games/{}/uploads?download_key_id={}", game.game_id, game.id))?;
-    let upload = choose_upload(&uploads, &game.title)?;
+    let upload = choose_upload(&uploads(core, generation, game)?, &game.title, first)?;
     let failed = || anyhow!("{} could not be downloaded from itch.io. Try again.", game.title);
     let mut response = download_request(&format!("{API}/uploads/{}/download?download_key_id={}", upload.id, game.id))
         .header("Authorization", format!("Bearer {key}"))
@@ -204,11 +228,14 @@ struct Upload {
     id: String,
     filename: String,
     size: Option<u64>,
+    /// The build's own version, else one written in the file or display name.
+    version: Option<String>,
 }
 
-/// The upload to download: a Mac build, or else a Windows one (CrossOver), or else a web one.
-/// Demos, soundtracks, and other extras are skipped.
-fn choose_upload(body: &Value, title: &str) -> Result<Upload> {
+/// The upload to download: one for `first` (the platform of the copy being updated), or else a
+/// Mac build, or else a Windows one (CrossOver), or else a web one. Demos, soundtracks, and other
+/// extras are skipped.
+fn choose_upload(body: &Value, title: &str, first: Option<Platform>) -> Result<Upload> {
     let uploads = body["uploads"].as_array().map(Vec::as_slice).unwrap_or_default();
     let usable: Vec<&Value> = uploads
         .iter()
@@ -219,14 +246,25 @@ fn choose_upload(body: &Value, title: &str) -> Result<Upload> {
         })
         .collect();
     let pick = |platform| usable.iter().find(|upload| platforms(upload).contains(&platform));
-    let upload = pick(Platform::Mac)
+    let upload = first
+        .and_then(pick)
+        .or_else(|| pick(Platform::Mac))
         .or_else(|| pick(Platform::Windows))
         .or_else(|| pick(Platform::Web))
         .with_context(|| format!("{title} has no Mac, Windows, or web download on itch.io."))?;
+    let filename = upload["filename"].as_str().unwrap_or_default();
+    let named = model::versions_in(&[filename, upload["display_name"].as_str().unwrap_or_default()]);
+    let version = upload["build"]["user_version"]
+        .as_str()
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(str::to_string)
+        .or_else(|| named.into_iter().max_by(|a, b| model::compare_game_versions(a, b).unwrap_or(Ordering::Equal)));
     Ok(Upload {
         id: id_text(&upload["id"]),
-        filename: upload["filename"].as_str().unwrap_or_default().to_string(),
+        filename: filename.to_string(),
         size: upload["size"].as_u64().filter(|size| *size > 0),
+        version,
     })
 }
 
@@ -374,11 +412,30 @@ mod tests {
             {"id": 3, "filename": "ost.zip", "type": "soundtrack", "traits": []},
             {"id": 4, "filename": "mac.zip", "type": "default", "p_osx": true}
         ]});
-        assert_eq!(choose_upload(&body, "Lust Quest").unwrap().filename, "mac.zip");
+        assert_eq!(choose_upload(&body, "Lust Quest", None).unwrap().filename, "mac.zip");
         let error = choose_upload(
             &json!({"uploads": [{"id": 1, "filename": "a.zip", "demo": true, "p_osx": true}]}),
             "Lust Quest",
+            None,
         );
         assert_eq!(error.unwrap_err().to_string(), "Lust Quest has no Mac, Windows, or web download on itch.io.");
+    }
+
+    #[test]
+    fn reads_the_offered_version_from_the_build_else_the_file_name() {
+        let body = json!({"uploads": [
+            {"id": 1, "filename": "Magic-Academy-0.8.7-pc.zip", "type": "default", "traits": ["p_windows"]},
+            {"id": 2, "filename": "magic-academy-mac.zip", "display_name": "Mac 0.8.6", "type": "default",
+                "traits": ["p_osx"], "build": {"id": 9, "user_version": "0.8.7.1"}},
+            {"id": 3, "filename": "web.zip", "type": "html"}
+        ]});
+        let pick = |first| {
+            let upload = choose_upload(&body, "Magic Academy", first).unwrap();
+            (upload.id, upload.version)
+        };
+        assert_eq!(pick(None), ("2".into(), Some("0.8.7.1".into())));
+        // A Windows copy is compared with, and updated from, the Windows build.
+        assert_eq!(pick(Some(Platform::Windows)), ("1".into(), Some("0.8.7".into())));
+        assert_eq!(pick(Some(Platform::Web)), ("3".into(), None));
     }
 }

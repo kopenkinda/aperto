@@ -144,9 +144,11 @@ pub fn apply_metadata(core: &Aperto, apply: ApplyMetadata) -> Result<()> {
             // The thread's version, as automatic matching records it; without one (F95zone's
             // library API off), a different thread's update is stale until the next check.
             let other = current.link(Site::F95).map(|link| link.id.as_str()) != Some(apply.match_id.as_str());
-            if let Some(latest) = apply.version.clone() {
-                current.update = Some(super::updates::update_record(current, latest));
-            } else if other {
+            // A game from itch.io keeps itch.io's version.
+            let from_itch = current.update.as_ref().is_some_and(|update| update.site() == Site::Itch);
+            if let Some(latest) = apply.version.clone().filter(|_| !from_itch) {
+                current.update = Some(super::updates::update_record(current, latest, Site::F95));
+            } else if other && !from_itch {
                 current.update = None;
             }
             current.extra.remove(F95_UNLINKED);
@@ -166,7 +168,8 @@ pub(super) fn f95_unlinked(game: &Game) -> bool {
     game.extra.contains_key(F95_UNLINKED)
 }
 
-/// Removes one link; unlinking F95zone also drops `update` and stops matching it by name.
+/// Removes one link, and the version check that came from it; unlinking F95zone also stops
+/// matching it by name.
 pub fn unlink(core: &Aperto, id: &str, site: Site) -> Result<()> {
     core.game(id)?;
     core.store.update(|library| {
@@ -174,8 +177,10 @@ pub fn unlink(core: &Aperto, id: &str, site: Site) -> Result<()> {
         if let Some(links) = &mut game.links {
             links.set(site, None);
         }
-        if site == Site::F95 {
+        if game.update.as_ref().is_some_and(|update| update.site() == site) {
             game.update = None;
+        }
+        if site == Site::F95 {
             game.extra.insert(F95_UNLINKED.into(), true.into());
         }
         Ok(())
@@ -335,8 +340,8 @@ fn add_found(core: &Aperto, game: &Game, tags: &[String], link: Option<(Site, Li
         let current = listed_mut(library, &game.id)?;
         current.tags = tags;
         if let Some((site, link, version)) = link {
-            if site == Site::F95 {
-                current.update = version.map(|latest| super::updates::update_record(current, latest));
+            if site == Site::F95 && current.update.as_ref().is_none_or(|update| update.site() == Site::F95) {
+                current.update = version.map(|latest| super::updates::update_record(current, latest, Site::F95));
             }
             current.links.get_or_insert_default().set(site, Some(link));
         }

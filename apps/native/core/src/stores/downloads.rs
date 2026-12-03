@@ -1,12 +1,12 @@
 //! Downloading an owned game into the games folder (spec: stores.md §5). Owner: stores-a.
 //! Staging is `<data>/downloads/<uuid>/`, always removed; clean leftovers on startup.
 
-use super::{OwnedGame, dlsite, epic, gog, itch, steam};
+use super::{OwnedGame, Platform, dlsite, epic, gog, itch, steam};
 use crate::Aperto;
-use crate::error::{Cancelled, Result, anyhow, bail};
+use crate::error::{Cancelled, Context, Result, anyhow, bail};
 use crate::library::LookAlike;
 use crate::meta::artwork::{self, ArtworkSource};
-use crate::model::{Slot, StoreSite, allowed_tags};
+use crate::model::{Site, Slot, StoreSite, allowed_tags};
 use crate::task::{Cancel, OnProgress, Progress};
 use std::ffi::OsStr;
 use std::fs;
@@ -73,15 +73,40 @@ pub fn download_owned(core: &Aperto, store: StoreSite, id: &str) -> Result<()> {
     if store != StoreSite::Steam && games_folder.is_none() {
         bail!("Choose a games folder in Settings first; downloaded games go there.");
     }
+    let result = tracked(core, &game, |cancel, report| {
+        // Unpacks or installs beside Aperto's data first, so a scan never sees half a game.
+        let staging = core.data_dir.join("downloads").join(uuid::Uuid::new_v4().to_string());
+        let result = match &games_folder {
+            Some(games_folder) if store != StoreSite::Steam => {
+                fetch(core, &game, games_folder, &staging, cancel, report)
+            }
+            _ => steam::install(core, &game, cancel, report),
+        };
+        let _ = fs::remove_dir_all(&staging);
+        result
+    });
+    match result {
+        Err(error) if store != StoreSite::Steam && !crate::error::is_cancelled(&error) && !error.is::<LookAlike>() => {
+            core.notifier.notify(format!("{} could not download", game.title), error.to_string());
+            Err(error)
+        }
+        result => result,
+    }
+}
+
+/// Runs `work` as a download of `game` in the toolbar ring and Add games list, which Stop
+/// cancels; a second download of the same game is refused. Stopped: `Err(Cancelled)`.
+fn tracked<T>(core: &Aperto, game: &OwnedGame, work: impl FnOnce(&Cancel, OnProgress) -> Result<T>) -> Result<T> {
+    let (site, game_id) = (game.site, game.game_id.clone());
     let cancel = Cancel::new();
     {
         let mut list = core.downloads.list.lock().unwrap();
-        if list.iter().any(|(download, _)| download.site == store && download.game_id == game.game_id) {
+        if list.iter().any(|(download, _)| download.site == site && download.game_id == game_id) {
             bail!("{} is already downloading.", game.title);
         }
         let download = StoreDownload {
-            site: store,
-            game_id: game.game_id.clone(),
+            site,
+            game_id: game_id.clone(),
             title: game.title.clone(),
             detail: "Starting…".into(),
             progress: None,
@@ -92,7 +117,7 @@ pub fn download_owned(core: &Aperto, store: StoreSite, id: &str) -> Result<()> {
     let report = |progress: Progress| {
         let mut list = core.downloads.list.lock().unwrap();
         if let Some((download, _)) =
-            list.iter_mut().find(|(download, _)| download.site == store && download.game_id == game.game_id)
+            list.iter_mut().find(|(download, _)| download.site == site && download.game_id == game_id)
         {
             download.detail = progress.detail;
             download.progress = progress.fraction;
@@ -100,28 +125,76 @@ pub fn download_owned(core: &Aperto, store: StoreSite, id: &str) -> Result<()> {
         drop(list);
         core.changed();
     };
-    // Unpacks or installs beside Aperto's data first, so a scan never sees half a game.
-    let staging = core.data_dir.join("downloads").join(uuid::Uuid::new_v4().to_string());
-    let result = match &games_folder {
-        Some(games_folder) if store != StoreSite::Steam => fetch(core, &game, games_folder, &staging, &cancel, &report),
-        _ => steam::install(core, &game, &cancel, &report),
-    };
-    let _ = fs::remove_dir_all(&staging);
-    core.downloads
-        .list
-        .lock()
-        .unwrap()
-        .retain(|(download, _)| !(download.site == store && download.game_id == game.game_id));
+    let result = work(&cancel, &report);
+    core.downloads.list.lock().unwrap().retain(|(download, _)| !(download.site == site && download.game_id == game_id));
     core.changed();
     match result {
         // Stopped by the user, which needs no message.
         Err(_) if cancel.is_cancelled() => Err(Cancelled.into()),
-        Err(error) if store != StoreSite::Steam && !error.is::<LookAlike>() => {
-            core.notifier.notify(format!("{} could not download", game.title), error.to_string());
-            Err(error)
-        }
         result => result,
     }
+}
+
+/// What "Update" did, for the message after it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Updated {
+    pub name: String,
+    pub version: String,
+    /// The old copy, still on disk.
+    pub old_folder: PathBuf,
+}
+
+/// "Update" on an itch.io update: downloads the build itch.io offers now into a new folder in
+/// the games folder (shown as a download, with Stop), then moves the game there with its saves
+/// ([`library::update_to_copy`]). No look-alike question: the user asked for this. The old copy is
+/// never deleted.
+pub fn update_from_itch(core: &Aperto, id: &str) -> Result<Updated> {
+    let game = core.game(id)?;
+    let page = game.link(Site::Itch).map(|link| link.id.clone()).context("This game is not linked to itch.io.")?;
+    let games_folder = core
+        .library()
+        .games_folder
+        .map(PathBuf::from)
+        .context("Choose a games folder in Settings first; downloaded games go there.")?;
+    let first = Some(Platform::first_for(game.kind()));
+    let Some((owned, Some(version))) = itch::latest(core, &page, first)? else {
+        bail!("itch.io has no newer version of {} to download.", game.name);
+    };
+    let folder = tracked(core, &owned, |cancel, report| {
+        let staging = core.data_dir.join("downloads").join(uuid::Uuid::new_v4().to_string());
+        let result = (|| {
+            fs::create_dir_all(&staging)?;
+            let file = itch::download(core, &owned, first, &staging, cancel, report)?;
+            cancel.check()?;
+            report(Progress::step("Unpacking…"));
+            unpack(&file, &staging.join("game"))?;
+            cancel.check()?;
+            move_into(&staging.join("game"), &games_folder, &folder_name(&format!("{} {version}", owned.title)))
+        })();
+        let _ = fs::remove_dir_all(&staging);
+        result
+    })?;
+    finish_update(core, id, &folder, version).map_err(|error| {
+        anyhow!("{} downloaded to {}, but it could not replace this copy. {error}", game.name, folder.display())
+    })
+}
+
+/// After an update's download: points game `id` at the game of its kind in `folder` (moving its
+/// saves over) and records `latest` as itch.io's version.
+fn finish_update(core: &Aperto, id: &str, folder: &Path, latest: String) -> Result<Updated> {
+    let kind = core.game(id)?.kind();
+    // The download may hold the game a level down (`Game 1.2/Game.app`).
+    let found = crate::scan::find_games(folder)
+        .ok()
+        .and_then(|(games, _)| games.into_iter().find(|candidate| candidate.kind == kind))
+        .map_or_else(|| folder.to_path_buf(), |candidate| candidate.folder);
+    let old_folder = crate::library::update_to_copy(core, id, &found)?;
+    let name = core.store.update(|library| {
+        let game = library.game_mut(id).ok_or_else(|| anyhow!("This game is no longer in the library."))?;
+        game.update = Some(crate::meta::updates::update_record(game, latest.clone(), Site::Itch));
+        Ok(game.name.clone())
+    })?;
+    Ok(Updated { name, version: latest, old_folder })
 }
 
 /// Downloads, unpacks or installs into `staging`, then moves the game into the games folder,
@@ -138,7 +211,7 @@ fn fetch(
     let unpacked = staging.join("game");
     let built = match game.site {
         StoreSite::Itch => {
-            let file = itch::download(core, game, staging, cancel, report)?;
+            let file = itch::download(core, game, None, staging, cancel, report)?;
             cancel.check()?;
             report(Progress::step("Unpacking…"));
             unpack(&file, &unpacked)?;
@@ -358,6 +431,48 @@ mod tests {
         fs::write(&exe, "MZ").unwrap();
         unpack(&exe, &dir.path().join("other")).unwrap();
         assert!(dir.path().join("other/setup.exe").exists() && !exe.exists());
+    }
+
+    #[test]
+    fn an_update_moves_the_game_to_the_new_copy_with_its_history_and_saves() {
+        use crate::scan::tests::{open, scan, write_game};
+        let (_dir, core, base) = open();
+        let games = base.join("games");
+        write_game(&games.join("Moon Road v1.0"), serde_json::json!({"gameTitle": "Moon Road", "versionId": 1}));
+        fs::create_dir_all(games.join("Moon Road v1.0/save")).unwrap();
+        fs::write(games.join("Moon Road v1.0/save/file1.rmmzsave"), "save").unwrap();
+        crate::settings::set_games_folder(&core, Some(games.to_string_lossy().into_owned())).unwrap();
+        scan(&core, &games);
+        let game = core.library().games[0].clone();
+        let launch = serde_json::json!({"id": "l1", "gameId": game.id, "runtime": "0.90.0",
+            "startedAt": "2026-01-01T00:00:00.000Z", "flags": [], "endedAt": "2026-01-01T01:00:00.000Z",
+            "outcome": "ended", "detail": "", "log": ""});
+        core.store
+            .update(|library| {
+                library.launches.push(serde_json::from_value(launch).unwrap());
+                let item = library.game_mut(&game.id).unwrap();
+                let link = crate::model::Link { id: "dev.itch.io/moon-road".into(), title: "Moon Road".into() };
+                item.links.get_or_insert_default().set(Site::Itch, Some(link));
+                Ok(())
+            })
+            .unwrap();
+        // What the download leaves: the game a level down in a new folder.
+        let download = games.join("Moon Road 1.1");
+        write_game(&download.join("Moon Road"), serde_json::json!({"gameTitle": "Moon Road", "versionId": 2}));
+
+        let updated = finish_update(&core, &game.id, &download, "1.1".into()).unwrap();
+        assert_eq!(updated.old_folder, games.join("Moon Road v1.0"));
+        let library = core.library();
+        let listed: Vec<_> = library.listed().collect();
+        assert_eq!((listed.len(), &listed[0].id, library.launches.len()), (1, &game.id, 1));
+        assert_eq!(listed[0].folder, download.join("Moon Road").to_string_lossy());
+        assert!(listed[0].link(Site::Itch).is_some());
+        assert_eq!(listed[0].update.as_ref().unwrap().installed.as_deref(), Some("1.1"));
+        assert_eq!(fs::read_to_string(download.join("Moon Road/save/file1.rmmzsave")).unwrap(), "save");
+        // The old copy stays, and the next scan does not list it again.
+        assert!(games.join("Moon Road v1.0/package.json").exists());
+        scan(&core, &games);
+        assert_eq!(core.library().listed().count(), 1);
     }
 
     #[test]

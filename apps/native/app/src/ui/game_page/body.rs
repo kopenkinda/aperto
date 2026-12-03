@@ -1,16 +1,19 @@
 //! The page body: alerts, Settings, Plugins, Links and Activity (spec: ui-main.md §4.4).
 
 use super::{GamePage, Plugins, Toggle, playable};
+use crate::state::AppState;
 use crate::theme::{Type as _, tokens};
 use crate::ui::common::{self, Button, Hugeicon, Side};
 use aperto_core::model::{self, Game, Kind, Launch, Outcome, Site};
+use aperto_core::stores::downloads::Updated;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Escape, Input, Textarea};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::Select;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use std::rc::Rc;
 use std::time::Duration;
@@ -60,6 +63,48 @@ fn paragraph(id: impl Into<ElementId>, parts: Vec<Part>) -> InteractiveText {
     }
     let styled = StyledText::new(text).with_highlights(underlined).with_font_family_overrides(mono);
     InteractiveText::new(id, styled).on_click(links, move |index, window, cx| actions[index](window, cx))
+}
+
+/// "Updated <game> to <version>. The old version is still in <folder>." with Show in Finder and
+/// "Move the old version to the Trash", until dismissed.
+fn updated_toast(updated: Updated, window: &mut Window, cx: &mut App) {
+    let folder = updated.old_folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let message = format!("Updated {} to {}. The old version is still in {folder}.", updated.name, updated.version);
+    let old = updated.old_folder;
+    let note = Notification::new().message(message).autohide(false).content(move |_, _, cx| {
+        let reveal = old.clone();
+        let trash = old.clone();
+        div()
+            .mt_2()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                Button::new("updated-show")
+                    .outline()
+                    .small()
+                    .label("Show in Finder")
+                    .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+            )
+            .child(Button::new("updated-trash").outline().small().label("Move the old version to the Trash").on_click(
+                cx.listener(move |note: &mut Notification, _, window, cx| {
+                    note.dismiss(window, cx);
+                    let folder = trash.clone();
+                    let job = AppState::global(cx).update(cx, |state, cx| {
+                        state.command(cx, move |core| aperto_core::library::trash_old_copy(core, &folder))
+                    });
+                    let handle = window.window_handle();
+                    cx.spawn(async move |_, cx| {
+                        if let Err(error) = job.await {
+                            handle.update(cx, |_, window, cx| window.push_notification(error.to_string(), cx)).ok();
+                        }
+                    })
+                    .detach();
+                }),
+            ))
+            .into_any_element()
+    });
+    window.push_notification(note, cx);
 }
 
 /// A section title (`h2 font-medium`, 16/24) with an optional muted `text-xs` note at the right,
@@ -187,19 +232,37 @@ impl GamePage {
             alert("windows", Some(title), None, parts, false);
         }
         if let Some(update) = game.update.as_ref().filter(|_| model::update_available(game)) {
-            let text = format!(
-                "{} is out on F95zone; this copy is {}. ",
-                update.latest,
-                update.installed.clone().unwrap_or_default()
-            );
-            let open = self.link("Open the thread", |this, window, cx| this.open_source(Site::F95, window, cx), cx);
-            alert(
-                "update",
-                Some("Update available"),
-                Some(Hugeicon::CircleArrowUp01),
-                vec![Part::Text(text), open],
-                false,
-            );
+            let installed = update.installed.clone().unwrap_or_default();
+            if update.site() == Site::Itch {
+                let text = format!("{} is out on itch.io; this copy is {installed}.", update.latest);
+                let button = Button::new("update-from-itch")
+                    .primary()
+                    .small()
+                    .label("Update")
+                    .disabled(self.updating.contains(&game.id))
+                    .on_click(cx.listener(|this, _, window, cx| this.update_from_itch(window, cx)));
+                let description = div().child(text).child(div().mt_2().flex().child(button));
+                alerts.push(
+                    common::alert(
+                        false,
+                        Some(Hugeicon::CircleArrowUp01),
+                        Some("Update available"),
+                        Some(description.into_any_element()),
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            } else {
+                let text = format!("{} is out on F95zone; this copy is {installed}. ", update.latest);
+                let open = self.link("Open the thread", |this, window, cx| this.open_source(Site::F95, window, cx), cx);
+                alert(
+                    "update",
+                    Some("Update available"),
+                    Some(Hugeicon::CircleArrowUp01),
+                    vec![Part::Text(text), open],
+                    false,
+                );
+            }
         }
         if let Some(launch) = launch.filter(|launch| launch.outcome == Outcome::Failed && !running) {
             let mut text = format!("{} Check Activity for the log.", launch.detail);
@@ -315,6 +378,36 @@ impl GamePage {
         self.act(window, cx, move |core| {
             aperto_core::launch::agents::open_agent(core, &id, &agent, launch_id.as_deref())
         });
+    }
+
+    /// "Update": downloads the itch.io build (progress shows in the downloads popover), then says
+    /// where the old copy is, with Show in Finder and Move to the Trash.
+    fn update_from_itch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.game_id.clone() else { return };
+        if !self.updating.insert(id.clone()) {
+            return;
+        }
+        let task = self.state.update(cx, |state, cx| {
+            let id = id.clone();
+            state.command(cx, move |core| aperto_core::stores::downloads::update_from_itch(core, &id))
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.updating.remove(&id);
+                match result {
+                    Ok(updated) => updated_toast(updated, window, cx),
+                    Err(error) if !aperto_core::error::is_cancelled(&error) => {
+                        window.push_notification(error.to_string(), cx)
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn open_source(&mut self, site: Site, window: &mut Window, cx: &mut Context<Self>) {
@@ -768,7 +861,7 @@ impl GamePage {
         let link = game.link(site).cloned().expect("a linked site");
         let weak = cx.entity().downgrade();
         let id = game.id.clone();
-        let update = (site == Site::F95).then(|| game.update.clone()).flatten();
+        let update = game.update.clone().filter(|update| update.site() == site);
         Popover::new(SharedString::from(format!("link-{}", site.as_str())))
             .anchor(Anchor::TopRight)
             .p(px(10.))

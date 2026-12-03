@@ -255,16 +255,35 @@ fn trash_target(core: &Aperto, game: &model::Game) -> Result<PathBuf> {
         }
         target = PathBuf::from(parent);
     }
+    check_trash(&library, top.as_deref(), &target, &game.id)?;
+    Ok(target)
+}
+
+/// Refuses to move `target` to the Trash when it holds a listed game other than `except`, the
+/// games folder (`top`, resolved), or the home folder.
+fn check_trash(library: &model::Library, top: Option<&str>, target: &Path, except: &str) -> Result<()> {
     let target_text = target.to_string_lossy();
-    let other = library.listed().find(|other| other.id != game.id && within(&other.folder, &target_text));
+    let other = library.listed().find(|other| other.id != except && within(&other.folder, &target_text));
     if let Some(other) = other {
         bail!("The game's folder also holds {}, so Aperto will not move it to the Trash.", other.name);
     }
-    let holds_games_folder = top.as_ref().is_some_and(|top| within(top, &target_text));
+    let holds_games_folder = top.is_some_and(|top| within(top, &target_text));
     if target.parent().is_none() || within(&home().to_string_lossy(), &target_text) || holds_games_folder {
         bail!("Aperto will not move this folder to the Trash. Remove it in Finder instead.");
     }
-    Ok(target)
+    Ok(())
+}
+
+/// "Move the old version to the Trash" after an update (the user's choice only): moves the old
+/// copy's folder to the Trash and forgets the removed record that kept scans from adding it back.
+pub fn trash_old_copy(core: &Aperto, folder: &Path) -> Result<()> {
+    let library = core.library();
+    let top = library.games_folder.as_ref().and_then(|top| fs::canonicalize(top).ok());
+    check_trash(&library, top.as_ref().map(|top| top.to_string_lossy()).as_deref(), folder, "")?;
+    move_to_trash(folder).context("The old version could not be moved to the Trash.")?;
+    let text = folder.to_string_lossy();
+    forget(core, |game| game.removed && within(&game.folder, &text))?;
+    Ok(())
 }
 
 /// Brings a removed game back with its settings, tags and history.
@@ -361,22 +380,92 @@ pub fn relink(core: &Aperto, id: &str, folder: &Path) -> Result<()> {
     let _lock = core.lock(id)?;
     let game = core.game(id)?;
     core.idle(id)?;
+    let candidate = relink_candidate(core, &game, folder)?;
+    point_at(core, id, &candidate, None)
+}
+
+/// The game of `game`'s kind in `folder`, unless another game has it.
+fn relink_candidate(core: &Aperto, game: &model::Game, folder: &Path) -> Result<scan::Candidate> {
     let Some(candidate) = scan::detect_game(folder).filter(|candidate| candidate.kind == game.kind()) else {
         bail!("No {} was found there.", game.kind().game_label());
     };
-    let root = candidate.root.to_string_lossy().into_owned();
-    if core.store.read(|library| library.games.iter().any(|other| other.id != id && other.root == root)) {
+    let root = candidate.root.to_string_lossy();
+    if core.store.read(|library| library.games.iter().any(|other| other.id != game.id && other.root == root)) {
         bail!("That folder already belongs to another game reference.");
     }
+    Ok(candidate)
+}
+
+/// Points game `id` at `candidate`, adding `old_copy` in the same write.
+fn point_at(core: &Aperto, id: &str, candidate: &scan::Candidate, old_copy: Option<model::Game>) -> Result<()> {
     core.store.update(|library| {
         let game = library.game_mut(id).ok_or_else(|| anyhow!(GONE))?;
         game.folder = candidate.folder.to_string_lossy().into_owned();
-        game.root = root;
+        game.root = candidate.root.to_string_lossy().into_owned();
         if let Some(executable) = &candidate.executable {
             game.executable = Some(executable.to_string_lossy().into_owned());
         }
+        if let Some(old_copy) = &old_copy
+            && !library.games.iter().any(|other| other.root == old_copy.root)
+        {
+            library.games.push(old_copy.clone());
+        }
         Ok(())
     })
+}
+
+/// Updates a game to a newer copy the user asked for (itch.io "Update"): copies the saves the new
+/// copy lacks from the old one, then points the game at the new copy, keeping its id, settings,
+/// tags, history, links and artwork. The old copy stays on disk, recorded as a removed game so
+/// scans do not add it back. Returns the old copy's folder, widened as "Delete from disk" would.
+pub fn update_to_copy(core: &Aperto, id: &str, folder: &Path) -> Result<PathBuf> {
+    let _lock = core.lock(id)?;
+    let game = core.game(id)?;
+    core.idle(id)?;
+    let candidate = relink_candidate(core, &game, folder)?;
+    let old = trash_target(core, &game).unwrap_or_else(|_| PathBuf::from(&game.folder));
+    copy_saves(Path::new(&game.folder), &candidate.folder)
+        .context("The saves could not be copied to the new version.")?;
+    let old_copy = scan::new_game_in(core, Path::new(&game.folder)).map(|copy| model::Game { removed: true, ..copy });
+    point_at(core, id, &candidate, old_copy)?;
+    Ok(old)
+}
+
+/// Copies the saves kept inside a game's folder into a newer copy's, never replacing a file the
+/// newer copy has: RPG Maker MV/MZ `www/save` and `save`, Ren'Py `game/saves`, and RPG Maker
+/// XP–VX Ace `Save*.rxdata`/`.rvdata`/`.rvdata2` beside the game. Nothing else.
+fn copy_saves(old: &Path, new: &Path) -> std::io::Result<()> {
+    static RGSS_SAVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^save.*\.(rxdata|rvdata2?)$").unwrap());
+    fn merge(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let (source, target) = (entry.path(), to.join(entry.file_name()));
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                merge(&source, &target)?;
+            } else if kind.is_file() && fs::symlink_metadata(&target).is_err() {
+                fs::copy(&source, &target)?;
+            }
+        }
+        Ok(())
+    }
+    for folder in ["www/save", "save", "game/saves"] {
+        if old.join(folder).is_dir() {
+            merge(&old.join(folder), &new.join(folder))?;
+        }
+    }
+    for entry in fs::read_dir(old)? {
+        let entry = entry?;
+        let target = new.join(entry.file_name());
+        if RGSS_SAVE.is_match(&entry.file_name().to_string_lossy())
+            && entry.file_type()?.is_file()
+            && fs::symlink_metadata(&target).is_err()
+        {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Adds the games found in a folder the user picked ("From a folder…"), restoring removed ones.
@@ -661,6 +750,35 @@ mod tests {
         assert_eq!(core.game(&game.id).unwrap(), game);
         assert_eq!(core.game(&id).unwrap().folder, base.join("new/Moon Road").to_string_lossy());
         assert_eq!(core.library().listed().count(), 2);
+    }
+
+    #[test]
+    fn copies_saves_the_new_copy_lacks_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let files = [
+            ("www/save/file1.rpgsave", "mv"),
+            ("save/global.rmmzsave", "old global"),
+            ("game/saves/1-1-LT1.save", "renpy"),
+            ("Save01.rvdata2", "vx ace"),
+            ("Save2.rxdata", "xp"),
+            ("www/data/System.json", "game data"),
+            ("notes.txt", "notes"),
+        ];
+        for (file, text) in files {
+            fs::create_dir_all(old.join(file).parent().unwrap()).unwrap();
+            fs::write(old.join(file), text).unwrap();
+        }
+        fs::create_dir_all(new.join("save")).unwrap();
+        fs::write(new.join("save/global.rmmzsave"), "new global").unwrap();
+        copy_saves(&old, &new).unwrap();
+        let read = |file: &str| fs::read_to_string(new.join(file)).ok();
+        assert_eq!(read("www/save/file1.rpgsave").as_deref(), Some("mv"));
+        assert_eq!(read("save/global.rmmzsave").as_deref(), Some("new global"));
+        assert_eq!(read("game/saves/1-1-LT1.save").as_deref(), Some("renpy"));
+        assert_eq!(read("Save01.rvdata2").as_deref(), Some("vx ace"));
+        assert_eq!(read("Save2.rxdata").as_deref(), Some("xp"));
+        assert_eq!((read("www/data/System.json"), read("notes.txt")), (None, None));
     }
 
     #[test]

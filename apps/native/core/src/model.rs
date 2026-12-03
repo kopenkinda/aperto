@@ -158,7 +158,7 @@ pub struct Game {
     pub pixel_fix: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Links>,
-    /// F95zone version check.
+    /// F95zone or itch.io version check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<Update>,
     /// Absent means on; use [`Game::sandbox_on`].
@@ -253,7 +253,7 @@ impl Links {
     }
 }
 
-/// What the last F95zone check learned. No `extra`: migration leftovers (`thread`, `title`) drop.
+/// What the last version check learned. No `extra`: migration leftovers (`thread`, `title`) drop.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Update {
@@ -261,6 +261,15 @@ pub struct Update {
     pub installed: Option<String>,
     pub latest: String,
     pub checked_at: String,
+    /// Where `latest` comes from: `itch`, or absent for F95zone (records the Electron app wrote).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<Site>,
+}
+
+impl Update {
+    pub fn site(&self) -> Site {
+        self.site.unwrap_or(Site::F95)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1132,7 +1141,7 @@ fn part_text(part: &VersionPart) -> String {
     }
 }
 
-/// The linked F95zone thread has a newer version than this copy (both known).
+/// The linked F95zone thread or itch.io page has a newer version than this copy (both known).
 pub fn update_available(game: &Game) -> bool {
     game.update.as_ref().is_some_and(|update| {
         update.installed.as_deref().is_some_and(|installed| {
@@ -1955,6 +1964,7 @@ mod tests {
                 installed: installed.map(String::from),
                 latest: "v2.2".into(),
                 checked_at: "2026-10-27T00:00:00.000Z".into(),
+                site: None,
             });
             update_available(&game)
         };

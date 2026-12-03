@@ -14,7 +14,7 @@ pub mod steam;
 use crate::Aperto;
 use crate::accounts::AccountState;
 use crate::error::{Result, bail};
-use crate::model::StoreSite;
+use crate::model::{Kind, StoreSite};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -34,6 +34,12 @@ impl Platform {
             Platform::Linux => "Linux",
             Platform::Web => "Web",
         }
+    }
+
+    /// The build an installed copy of `kind` came from, so an update stays the same kind: Mac
+    /// apps from Mac builds, everything else (Windows, NW.js, Ren'Py, RGSS) from Windows ones.
+    pub fn first_for(kind: Kind) -> Platform {
+        if kind == Kind::Mac { Platform::Mac } else { Platform::Windows }
     }
 }
 

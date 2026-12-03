@@ -1,12 +1,14 @@
-//! F95zone update checks (spec: metadata.md §4, f95-library-api.md §4, f95-press.md §1.6):
-//! unlinked games are matched by name first, then every linked thread's version is read; stamp
+//! Update checks (spec: metadata.md §4, f95-library-api.md §4, f95-press.md §1.6): unlinked
+//! games are matched to F95zone by name first, then every linked thread's version is read, and
+//! every game linked to itch.io is compared with the build itch.io offers; stamp
 //! `updatesCheckedAt` only on success. Owner: meta.
 
 use super::linking::{AutoTagReport, RefillReport};
 use crate::Aperto;
+use crate::accounts::AccountState;
 use crate::error::Result;
-use crate::model::{self, Game, Link, Site, Update};
-use crate::stores::f95;
+use crate::model::{self, Game, Kind, Link, Site, StoreSite, Update};
+use crate::stores::{Platform, f95, itch};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError, TryLockError};
 
@@ -50,12 +52,11 @@ pub(crate) fn shared<T: Clone>(slot: &Mutex<Option<T>>, work: impl FnOnce() -> R
 
 const STALE_MS: i64 = 12 * 3_600_000;
 
-/// Links games F95zone knows by exactly one game of their name, checks every linked game
-/// (adult content on only), writes `update`, and notifies newly found updates ("<name> has an
-/// update" / "<n> games have updates").
+/// Links games F95zone knows by exactly one game of their name and checks every linked thread
+/// (adult content on only), checks games linked to itch.io (signed in only), writes `update`, and
+/// notifies newly found updates ("<name> has an update" / "<n> games have updates").
 pub fn check_updates(core: &Aperto) -> Result<()> {
-    // Updates come from F95zone, which only adult content turns on.
-    if !core.store.read(|library| library.adult()) {
+    if !core.store.read(|library| library.adult()) && itch_games(core).is_empty() {
         return Ok(());
     }
     let _run = match core.updates.running.try_lock() {
@@ -73,22 +74,42 @@ pub fn check_updates(core: &Aperto) -> Result<()> {
     result
 }
 
+/// Listed games linked to itch.io, with their page and kind, when an itch.io account is signed in
+/// (or still being checked, as at startup).
+fn itch_games(core: &Aperto) -> Vec<(String, String, Kind)> {
+    if !matches!(core.accounts.state(StoreSite::Itch), AccountState::SignedIn { .. } | AccountState::Checking) {
+        return Vec::new();
+    }
+    core.store.read(|library| {
+        library
+            .listed()
+            .filter_map(|game| game.link(Site::Itch).map(|link| (game.id.clone(), link.id.clone(), game.kind())))
+            .collect()
+    })
+}
+
 fn check(core: &Aperto) -> Result<()> {
     let library = core.library();
+    // F95zone updates come only with adult content on; itch.io ones regardless.
+    let adult = library.adult();
     // Versions already known to be newer, so only updates found by this check are announced.
     let before: HashMap<String, Option<String>> = library
         .listed()
         .map(|game| (game.id.clone(), game.update.as_ref().map(|update| update.latest.clone())))
         .collect();
-    let unlinked: Vec<&Game> =
-        library.listed().filter(|game| game.link(Site::F95).is_none() && !super::linking::f95_unlinked(game)).collect();
+    let unlinked: Vec<&Game> = library
+        .listed()
+        .filter(|game| adult && game.link(Site::F95).is_none() && !super::linking::f95_unlinked(game))
+        .collect();
     let mut seen = HashSet::new();
     let threads: Vec<String> = library
         .listed()
+        .filter(|_| adult)
         .filter_map(|game| game.link(Site::F95).map(|link| link.id.clone()))
         .filter(|id| seen.insert(id.clone()))
         .collect();
-    let total = unlinked.len() + threads.len();
+    let itch_games = itch_games(core);
+    let total = unlinked.len() + threads.len() + itch_games.len();
     let progress = |checked: usize| {
         *core.updates.progress.lock().unwrap() = Some((checked, total));
         core.changed();
@@ -110,6 +131,22 @@ fn check(core: &Aperto) -> Result<()> {
     }
     let (versions, result) = f95::versions(core, &threads, &mut |checked| progress(unlinked.len() + checked));
     let failure = failure.or(result.err());
+    // The version itch.io offers of each game it was asked about (`None`: none it can tell).
+    let mut itch_versions: HashMap<String, Option<String>> = HashMap::new();
+    let mut itch_failure = None;
+    for (index, (id, page, kind)) in itch_games.iter().enumerate() {
+        progress(unlinked.len() + threads.len() + index);
+        match itch::latest(core, page, Some(Platform::first_for(*kind))) {
+            Ok(found) => {
+                itch_versions.insert(id.clone(), found.and_then(|(_, version)| version));
+            }
+            Err(error) => {
+                itch_failure = Some(error);
+                break;
+            }
+        }
+    }
+    let failure = failure.or(itch_failure);
     let now = model::now_iso();
     core.store.update(|library| {
         for (id, hit) in &matched {
@@ -119,13 +156,18 @@ fn check(core: &Aperto) -> Result<()> {
             };
             let link = Link { id: hit.thread_id.clone(), title: hit.name.clone() };
             game.links.get_or_insert_default().set(Site::F95, Some(link));
-            game.update = hit.version.clone().map(|latest| update_record(game, latest));
         }
         for game in library.games.iter_mut().filter(|game| !game.removed) {
             // Read by the thread the game is linked to now: the user may have linked another
             // thread, or unlinked this one, during the check.
-            let Some(latest) = game.link(Site::F95).and_then(|link| versions.get(&link.id)) else { continue };
-            game.update = Some(update_record(game, latest.clone()));
+            let f95 = game.link(Site::F95).and_then(|link| {
+                versions.get(&link.id).or_else(|| {
+                    let hit = matched.iter().find(|(id, hit)| *id == game.id && hit.thread_id == link.id);
+                    hit.and_then(|(_, hit)| hit.version.as_ref())
+                })
+            });
+            let itch = itch_versions.get(&game.id).cloned();
+            record(game, itch, f95.cloned());
         }
         if failure.is_none() {
             library.updates_checked_at = Some(now.clone());
@@ -155,21 +197,77 @@ fn check(core: &Aperto) -> Result<()> {
     failure.map_or(Ok(()), Err)
 }
 
-/// What a check learned: this copy's version and F95zone's.
-pub(super) fn update_record(game: &Game, latest: String) -> Update {
-    Update { installed: model::installed_version(game, Some(&latest)), latest, checked_at: model::now_iso() }
+/// Records what a check learned on `game`: `itch` is what itch.io said when asked (`Some(None)`:
+/// no version), `f95` the linked thread's version. A game from itch.io (still linked) is updated
+/// from there when itch.io tells a version, else from F95zone.
+fn record(game: &mut Game, itch: Option<Option<String>>, f95: Option<String>) {
+    let itch = itch.filter(|_| game.link(Site::Itch).is_some());
+    if let Some(latest) = itch.clone().flatten() {
+        game.update = Some(update_record(game, latest, Site::Itch));
+    } else if let Some(latest) = f95 {
+        game.update = Some(update_record(game, latest, Site::F95));
+    } else if itch.is_some() && game.update.as_ref().is_some_and(|update| update.site() == Site::Itch) {
+        // itch.io no longer tells a version, so the one it told before is stale.
+        game.update = None;
+    }
 }
 
-/// Checks when adult content is on and the last check is missing or older than 12 h. Runs on
-/// the caller's thread (startup, focus and the adult content switch call it in the background).
+/// What a check learned: this copy's version and the one `site` (F95zone or itch.io) offers.
+pub(crate) fn update_record(game: &Game, latest: String, site: Site) -> Update {
+    Update {
+        installed: model::installed_version(game, Some(&latest)),
+        latest,
+        checked_at: model::now_iso(),
+        // F95zone records stay as the Electron app writes them.
+        site: (site != Site::F95).then_some(site),
+    }
+}
+
+/// Checks when there is something to check (adult content on, or games linked to a signed-in
+/// itch.io account) and the last check is missing or older than 12 h. Runs on the caller's thread
+/// (startup, focus and the adult content switch call it in the background).
 pub fn check_updates_if_stale(core: &Aperto) -> Result<()> {
-    let due = core.store.read(|library| {
-        library.adult()
-            && library
-                .updates_checked_at
-                .as_deref()
-                .and_then(model::parse_iso)
-                .is_none_or(|last| model::now_ms() - last >= STALE_MS)
+    let stale = core.store.read(|library| {
+        library
+            .updates_checked_at
+            .as_deref()
+            .and_then(model::parse_iso)
+            .is_none_or(|last| model::now_ms() - last >= STALE_MS)
     });
-    if due { check_updates(core) } else { Ok(()) }
+    if stale { check_updates(core) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_from_itch_io_is_updated_from_there_else_from_f95zone() {
+        let mut game =
+            Game { folder: "/games/Magic Academy/Magic-Academy-0.8.6.1-mac.app".into(), ..Default::default() };
+        let itch = Link { id: "wild-pear-games.itch.io/magic-academy-full".into(), title: "Magic Academy".into() };
+        let f95 = Link { id: "12345".into(), title: "Magic Academy".into() };
+        game.links.get_or_insert_default().set(Site::F95, Some(f95));
+        let latest = |game: &Game| game.update.as_ref().map(|update| (update.latest.clone(), update.site()));
+
+        // Not linked to itch.io: F95zone's version, even if itch.io was asked.
+        record(&mut game, Some(Some("0.8.7".into())), Some("0.7.5.2".into()));
+        assert_eq!(latest(&game), Some(("0.7.5.2".into(), Site::F95)));
+
+        game.links.get_or_insert_default().set(Site::Itch, Some(itch));
+        record(&mut game, Some(Some("0.8.7".into())), Some("0.7.5.2".into()));
+        assert_eq!(latest(&game), Some(("0.8.7".into(), Site::Itch)));
+        assert_eq!(game.update.as_ref().unwrap().installed.as_deref(), Some("0.8.6.1"));
+        assert!(model::update_available(&game));
+        // Written with "site", read back the same; F95zone records keep the Electron shape.
+        let json = serde_json::to_value(game.update.as_ref().unwrap()).unwrap();
+        assert_eq!(json["site"], "itch");
+        assert!(serde_json::to_value(update_record(&game, "1".into(), Site::F95)).unwrap().get("site").is_none());
+
+        // itch.io not asked (signed out): the record stays; asked without a version: F95zone's.
+        record(&mut game, None, None);
+        assert_eq!(latest(&game), Some(("0.8.7".into(), Site::Itch)));
+        record(&mut game, Some(None), Some("0.7.5.2".into()));
+        assert_eq!(latest(&game), Some(("0.7.5.2".into(), Site::F95)));
+    }
 }
