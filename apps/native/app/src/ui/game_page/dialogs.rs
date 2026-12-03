@@ -11,8 +11,9 @@ use aperto_core::meta::artwork::ArtworkSource;
 use aperto_core::model::{self, Kind, Slot};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, FocusableExt as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 
 const DELETE_DATA: &str = "Also delete Aperto's browser data for this game. This can include saves.";
@@ -20,6 +21,12 @@ const DELETE_DATA: &str = "Also delete Aperto's browser data for this game. This
 /// `DialogDescription`: muted `text-sm`, 8px under the title (the kit's gap).
 fn description(text: impl Into<SharedString>, cx: &App) -> Div {
     div().type_sm().text_color(cx.theme().muted_foreground).child(text.into())
+}
+
+/// [`common::dialog`] with shadcn's ring: `ring-1` draws outside the 384px box, the kit's border
+/// inside it, so the box is 386 wide to put the edge and the content where Electron has them.
+pub(super) fn framed(dialog: Dialog, title: impl Into<SharedString>, cx: &App) -> Dialog {
+    common::dialog(dialog, title, cx).w(px(386.))
 }
 
 impl GamePage {
@@ -42,7 +49,7 @@ impl GamePage {
             };
             let error = this_ref.error.clone();
             let (choose, download, reset) = (page.clone(), page.clone(), page.clone());
-            common::dialog(dialog, if slot == Slot::Banner { "Change banner" } else { "Change icon" }, cx)
+            framed(dialog, if slot == Slot::Banner { "Change banner" } else { "Change icon" }, cx)
                 .overlay_closable(!busy)
                 .keyboard(!busy)
                 .child(
@@ -152,7 +159,7 @@ impl GamePage {
         self.confirm = mode;
         self.delete_data = false;
         let page = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let Some(this) = page.upgrade() else { return dialog };
             let this_ref = this.read(cx);
             let Some(game) = this_ref.game(cx) else { return dialog };
@@ -171,7 +178,7 @@ impl GamePage {
             let (tick, confirm) = (page.clone(), page.clone());
             let theme = cx.theme();
             let title = if trash { format!("Delete {}?", game.name) } else { format!("Remove {}?", game.name) };
-            common::dialog(dialog, title, cx)
+            framed(dialog, title, cx)
                 .overlay_closable(!busy)
                 .keyboard(!busy)
                 .child(
@@ -198,6 +205,9 @@ impl GamePage {
                                 // own label is 1.25).
                                 gpui_kit::component::checkbox::Checkbox::new("delete-data")
                                     .checked(delete_data)
+                                    // `focus-visible`: the dialog focuses the box when it opens,
+                                    // which only shows a ring when the keyboard opened it.
+                                    .focus_ring(window.last_input_was_keyboard())
                                     .type_sm()
                                     .accessibility_label(DELETE_DATA)
                                     .child(div().line_height(relative(1.)).child(DELETE_DATA))
@@ -247,7 +257,7 @@ impl GamePage {
         window.open_dialog(cx, move |dialog, _, cx| {
             let busy = page.upgrade().is_some_and(|this| this.read(cx).busy());
             let restore = page.clone();
-            common::dialog(dialog, "Restore original plugins?", cx)
+            framed(dialog, "Restore original plugins?", cx)
                 .overlay_closable(!busy)
                 .keyboard(!busy)
                 .child(description("This puts back the plugin list from before Aperto first changed it.", cx))

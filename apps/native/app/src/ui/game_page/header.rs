@@ -158,10 +158,13 @@ impl GamePage {
                             .pb_1()
                             .child(
                                 div()
+                                    .relative()
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(div().type_3xl().font_weight(FontWeight::SEMIBOLD).child(game.name.clone()))
+                                    .child(common::width_probe(self.title_width.clone(), cx.entity().downgrade()))
+                                    // The star (32) and its gap (8) share the row.
+                                    .child(title(&game.name, self.title_width.get() - px(40.), window, cx))
                                     .child(
                                         div()
                                             .id("favorite")
@@ -354,12 +357,19 @@ impl GamePage {
         let played_for = if game.last_played.is_some() {
             model::format_seconds(model::playtime(game, &snapshot.library.launches))
         } else {
-            "Never".into()
+            "—".into()
         };
         let plays_tip: SharedString = format!("Played {plays} {}", if plays == 1 { "time" } else { "times" }).into();
         let runs = runs_with(game, &launches, place.as_ref());
         let crossover = game.steam.is_some() || game.kind() == Kind::Windows;
 
+        // Electron's `disabled:opacity-50` fades the button as one layer, over the bar's color.
+        // GPUI fades each fill and glyph on its own, so the label would show the gray fill through
+        // it; the disabled colors are mixed here instead.
+        let play_disabled = busy || (!running && !can_play);
+        let bar = theme.background.blend(crate::theme::tokens::card().opacity(0.4));
+        let faded = |color: Hsla| bar.blend(color.opacity(0.5));
+        let (faded_bg, faded_fg) = (faded(theme.primary), faded(theme.primary_foreground));
         // `h-11 min-w-36`, filled inside a transparent 1px border (`bg-clip-padding`): 142 x 42
         // inside the 1px padding of the group.
         let play = Button::new("play")
@@ -374,7 +384,8 @@ impl GamePage {
                 common::icon(Hugeicon::PlayFilled, 16.)
             })
             .child(if running { "Stop" } else { "Play" })
-            .disabled(busy || (!running && !can_play))
+            .disabled(play_disabled)
+            .when(play_disabled, |button| button.opacity(1.).bg(faded_bg).text_color(faded_fg))
             .when(!running && steam, |button| button.joined(Side::Left).tooltip("Play through Steam"))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_play(Via::Steam, window, cx)));
         let weak = cx.entity().downgrade();
@@ -392,6 +403,7 @@ impl GamePage {
                         .w(px(31.))
                         .icon(Hugeicon::ArrowDown01)
                         .disabled(busy || !can_play)
+                        .when(busy || !can_play, |button| button.opacity(1.).bg(faded_bg).text_color(faded_fg))
                         .accessibility_label("Choose how to play")
                         .tooltip("Choose how to play"),
                 )
@@ -642,6 +654,51 @@ impl GamePage {
             .child(div().ml_auto().flex().gap_2().child(finder).children(terminal_buttons).child(delete))
             .into_any_element()
     }
+}
+
+/// The name, `text-3xl font-semibold tracking-tight`. GPUI has no letter spacing, so the title
+/// paints its shaped glyphs itself, each moved left by 0.025em for every character before it (as
+/// CSS tracks). A name that would not fit on one line wraps as plain, untracked text.
+fn title(name: &str, available: Pixels, window: &Window, cx: &App) -> AnyElement {
+    let size = px(30.);
+    let color = cx.theme().foreground;
+    let font = Font { weight: FontWeight::SEMIBOLD, ..font(cx.theme().font_family.clone()) };
+    let run = TextRun { len: name.len(), font, color, background_color: None, underline: None, strikethrough: None };
+    let line = window.text_system().shape_line(SharedString::from(name.to_string()), size, &[run], None);
+    let tracking = size * -0.025;
+    let width = line.width + tracking * name.chars().count() as f32;
+    if available <= px(0.) || width > available {
+        return div().min_w_0().type_3xl().font_weight(FontWeight::SEMIBOLD).child(name.to_string()).into_any_element();
+    }
+    let height = px(36.);
+    div()
+        .id("game-title")
+        .aria_label(SharedString::from(name.to_string()))
+        .flex_shrink_0()
+        .w(width)
+        .h(height)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let baseline = (height - line.ascent - line.descent) / 2. + line.ascent;
+                    for run in &line.runs {
+                        for glyph in &run.glyphs {
+                            let before = line.text[..glyph.index].chars().count() as f32;
+                            let origin = bounds.origin
+                                + point(glyph.position.x + tracking * before, baseline + glyph.position.y);
+                            let _ = if glyph.is_emoji {
+                                window.paint_emoji(origin, run.font_id, glyph.id, size)
+                            } else {
+                                window.paint_glyph(origin, run.font_id, glyph.id, size, color)
+                            };
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 /// A tag of the header line (or, `listed`, of its "+N" card): click shows the games with it.

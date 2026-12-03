@@ -10,7 +10,6 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Escape, Input, Textarea};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::Select;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use std::rc::Rc;
@@ -75,6 +74,77 @@ fn heading(title: &'static str, aside: Option<String>, cx: &App) -> Div {
             this.child(div().pb(px(3.)).type_xs().font_weight(FontWeight::NORMAL).text_color(muted).child(aside))
         },
     )
+}
+
+/// Electron's `Switch`: 32 x 18.4 with a 16px thumb, `primary` with a dark thumb when on, white
+/// at 12% with a white thumb when off. The kit's is 36 x 20 with one thumb color.
+/// `disabled:opacity-50` fades the switch as one layer over `surface`; GPUI fades each fill on its
+/// own, so the faded thumb is mixed with the surface instead.
+fn switch(
+    id: impl Into<ElementId>,
+    checked: bool,
+    disabled: bool,
+    surface: Hsla,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> gpui_kit::base::Switch {
+    let theme = cx.theme();
+    let (track, thumb) = if checked {
+        (theme.primary, theme.primary_foreground)
+    } else {
+        (tokens::input().opacity(0.8), theme.foreground)
+    };
+    let (track, thumb) =
+        if disabled { (track.opacity(0.5), surface.blend(thumb.opacity(0.5))) } else { (track, thumb) };
+    let ring = theme.ring;
+    gpui_kit::base::Switch::new(id)
+        .checked(checked)
+        .disabled(disabled)
+        .on_change(move |on, _, window, cx| on_change(&on, window, cx))
+        .flex_shrink_0()
+        .w(px(32.))
+        .h(px(18.4))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .bg(track)
+        .when(!disabled, |this| this.cursor_pointer())
+        .focus_visible(move |style| style.border_color(ring))
+        .child(div().size_4().ml(px(if checked { 14. } else { 0. })).rounded_full().bg(thumb))
+}
+
+/// What the flags field's grip drags.
+struct FlagsGrip;
+
+/// A `<textarea>`'s resize grip (two diagonal strokes in the bottom-right corner); dragging it
+/// makes the field taller, as in Electron.
+fn resize_grip(color: Hsla) -> impl IntoElement {
+    let grip = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+            let mut path = PathBuilder::stroke(px(1.));
+            path.move_to(at(8., 2.));
+            path.line_to(at(2., 8.));
+            path.move_to(at(8., 6.));
+            path.line_to(at(6., 8.));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size_full();
+    div()
+        .id("game-flags-grip")
+        .absolute()
+        .right(px(1.))
+        .bottom(px(1.))
+        .size(px(10.))
+        .cursor(CursorStyle::ResizeUpDown)
+        .on_drag(FlagsGrip, |_, _, _, cx| cx.new(|_| EmptyView))
+        .child(grip)
 }
 
 impl GamePage {
@@ -324,6 +394,8 @@ impl GamePage {
         let kind = game.kind();
         let nwjs = kind == Kind::Nwjs;
         let mut rows: Vec<AnyElement> = Vec::new();
+        // The surface under the switches, which fade over it when disabled.
+        let card = tokens::card();
 
         let renamed = self.name.read(cx).value().trim() != game.name;
         rows.push(common::field(
@@ -362,7 +434,7 @@ impl GamePage {
                 } else {
                     rows.push(common::field(
                         "Runs in",
-                        Select::new(&self.place.select).id("game-place").placeholder(super::default_place(snapshot)).disabled(running),
+                        Select::new(&self.place.select).id("game-place").pr_2().placeholder(super::default_place(snapshot)).disabled(running),
                         Some("Aperto runs the game's .exe directly, without installing anything in the bottle or wrapper.".into()),
                         cx,
                     ));
@@ -371,12 +443,14 @@ impl GamePage {
                     let on = self.pending.high_resolution.unwrap_or(game.high_resolution == Some(true));
                     rows.push(common::field(
                         "High resolution",
-                        common::switch_row(
-                            Switch::new("game-high-resolution")
-                                .checked(on)
-                                .disabled(running)
-                                .on_click(cx.listener(|this, on: &bool, window, cx| this.change_switch(Toggle::HighResolution, *on, window, cx))),
-                        ),
+                        common::switch_row(switch(
+                            "game-high-resolution",
+                            on,
+                            running,
+                            card,
+                            cx.listener(|this, on: &bool, window, cx| this.change_switch(Toggle::HighResolution, *on, window, cx)),
+                            cx,
+                        )),
                         Some("Sharp on Retina displays, but slower in demanding games. CrossOver applies it to the whole bottle, so Aperto switches the bottle when this game starts.".into()),
                         cx,
                     ));
@@ -384,7 +458,7 @@ impl GamePage {
             }
             Kind::Nwjs => {
                 let hint = self.downgraded.then(|| "Aperto backed up this game's browser data first. Saves may not load in an older runtime.".into());
-                rows.push(common::field("NW.js runtime", Select::new(&self.runtime.select).id("game-runtime").placeholder("None").disabled(running), hint, cx));
+                rows.push(common::field("NW.js runtime", Select::new(&self.runtime.select).id("game-runtime").pr_2().placeholder("None").disabled(running), hint, cx));
             }
             Kind::Rgss => rows.push(common::note(
                 "Runs with",
@@ -402,12 +476,14 @@ impl GamePage {
             let on = self.pending.sandbox.unwrap_or(game.sandbox_on());
             rows.push(common::field(
                 "Protection",
-                common::switch_row(
-                    Switch::new("game-sandbox")
-                        .checked(on)
-                        .disabled(running)
-                        .on_click(cx.listener(|this, on: &bool, window, cx| this.change_switch(Toggle::Sandbox, *on, window, cx))),
-                ),
+                common::switch_row(switch(
+                    "game-sandbox",
+                    on,
+                    running,
+                    card,
+                    cx.listener(|this, on: &bool, window, cx| this.change_switch(Toggle::Sandbox, *on, window, cx)),
+                    cx,
+                )),
                 Some("Runs the game in a macOS sandbox: no internet, no other programs, and no access to your personal files. It can only save inside its own folder. Turn this off if the game needs to go online or save elsewhere.".into()),
                 cx,
             ));
@@ -418,16 +494,20 @@ impl GamePage {
             let choice = model::chosen_option(option, &text);
             let hint: SharedString = if choice.is_none() { custom.clone().into() } else { option.hint.into() };
             let control = if option.id == model::NWJS_SOFTWARE.id {
-                common::switch_row(
-                    Switch::new("game-option-nwjs-software").checked(choice != Some(0)).disabled(running).on_click(
-                        cx.listener(|this, on: &bool, window, cx| this.set_software_rendering(*on, window, cx)),
-                    ),
-                )
+                common::switch_row(switch(
+                    "game-option-nwjs-software",
+                    choice != Some(0),
+                    running,
+                    card,
+                    cx.listener(|this, on: &bool, window, cx| this.set_software_rendering(*on, window, cx)),
+                    cx,
+                ))
                 .into_any_element()
             } else {
                 let index = usize::from(option.id == model::UNITY_GRAPHICS.id);
                 Select::new(&self.options[index].select)
                     .id(SharedString::from(format!("game-option-{}", option.id)))
+                    .pr_2()
                     .disabled(running)
                     .into_any_element()
             };
@@ -438,9 +518,20 @@ impl GamePage {
             div()
                 .id("game-flags-field")
                 .test_support()
+                .relative()
                 .font_family(crate::theme::MONO)
-                .text_xs()
-                .child(Textarea::new(&self.flags).accessibility_id("game-flags").min_h(px(80.)).disabled(running)),
+                .type_xs()
+                .on_drag_move(cx.listener(|this, event: &DragMoveEvent<FlagsGrip>, _, cx| {
+                    this.flags_height = Some((event.event.position.y - event.bounds.top()).max(px(80.)));
+                    cx.notify();
+                }))
+                .child(
+                    Textarea::new(&self.flags)
+                        .accessibility_id("game-flags")
+                        .min_h(self.flags_height.unwrap_or(px(80.)))
+                        .disabled(running),
+                )
+                .child(resize_grip(cx.theme().muted_foreground)),
             Some(
                 if nwjs {
                     "Optional. One per line."
@@ -495,32 +586,33 @@ impl GamePage {
         let conflict = list.is_some_and(|list| list.conflict);
         let muted = theme.muted_foreground;
         let pixel_fix = self.pending.pixel_fix.unwrap_or(game.pixel_fix_on());
+        let card = tokens::card();
         let card = list.map(|list| {
             let hash = list.hash.clone();
             common::card(
                 vec![
                     common::field(
                         "Cheat menu",
-                        common::switch_row(Switch::new("game-cheat-menu").checked(list.cheat_menu).disabled(busy || running || conflict).on_click(cx.listener(
+                        common::switch_row(switch("game-cheat-menu", list.cheat_menu, busy || running || conflict, card, cx.listener(
                             move |this, on: &bool, window, cx| {
                                 let Some(id) = this.game_id.clone() else { return };
                                 let (hash, on) = (hash.clone(), *on);
                                 this.plugin_change(window, cx, move |core| aperto_core::meta::cheat_menu::set_cheat_menu(core, &id, &hash, on).map(Some));
                             },
-                        ))),
+                        ), cx)),
                         Some("Press 1 in the game to open it. Aperto downloads emerladCoder's RPG Maker Cheat Menu the first time.".into()),
                         cx,
                     ),
                     common::field(
                         "getPixel fix",
-                        common::switch_row(Switch::new("game-pixel-fix").checked(pixel_fix).disabled(running || conflict).on_click(cx.listener(
+                        common::switch_row(switch("game-pixel-fix", pixel_fix, running || conflict, card, cx.listener(
                             |this, on: &bool, window, cx| {
                                 let Some(id) = this.game_id.clone() else { return };
                                 let on = *on;
                                 this.pending.pixel_fix = Some(on);
                                 this.plugin_change(window, cx, move |core| aperto_core::meta::plugins::set_pixel_fix(core, &id, on));
                             },
-                        ))),
+                        ), cx)),
                         Some("Prevents a crash in some games that read a pixel at an invalid position in newer NW.js. Added when the game launches.".into()),
                         cx,
                     ),
@@ -557,13 +649,12 @@ impl GamePage {
                             })),
                     )
                     .child(
-                        Switch::new(("plugin", index))
-                            .checked(enabled)
-                            .accessibility_label(label)
-                            .disabled(
-                                busy || running || conflict || plugin.name.is_empty() || (plugin.missing && !enabled),
-                            )
-                            .on_click(cx.listener(move |this, on: &bool, window, cx| {
+                        switch(
+                            ("plugin", index),
+                            enabled,
+                            busy || running || conflict || plugin.name.is_empty() || (plugin.missing && !enabled),
+                            theme.background,
+                            cx.listener(move |this, on: &bool, window, cx| {
                                 let Some(id) = this.game_id.clone() else { return };
                                 let (hash, on) = (hash.clone(), *on);
                                 this.run(
@@ -572,7 +663,10 @@ impl GamePage {
                                     move |core| aperto_core::meta::plugins::toggle_plugin(core, &id, &hash, index, on),
                                     |this, list, _, _| this.plugins = Plugins::Loaded(list),
                                 );
-                            })),
+                            }),
+                            cx,
+                        )
+                        .accessibility_label(label),
                     )
                     .into_any_element()
             })
