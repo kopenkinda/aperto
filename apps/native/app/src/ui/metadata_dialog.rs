@@ -394,6 +394,8 @@ impl Render for LinkDialog {
         } else {
             "Link".into()
         };
+        let footer_bg = theme.popover.blend(theme.muted.opacity(0.5));
+        let disabled = busy || self.selected.is_none() || self.tags.is_none();
         let footer = div()
             .flex()
             .justify_end()
@@ -401,16 +403,26 @@ impl Render for LinkDialog {
             .p_4()
             .border_t_1()
             .border_color(theme.border)
-            .bg(theme.muted.opacity(0.5))
+            .bg(footer_bg)
             .rounded_b(px(14.))
-            .child(Button::new("link-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-            .child(
+            .child(framed(
+                Button::new("link-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)),
+            ))
+            .child(framed(
                 Button::new("link-apply")
                     .primary()
                     .label(label)
-                    .disabled(busy || self.selected.is_none() || self.tags.is_none())
+                    .disabled(disabled)
+                    // Electron fades the whole button, so the label mixes with the footer, not with
+                    // the faded fill as GPUI's per-layer opacity would; these are its blended colors.
+                    .when(disabled, |button| {
+                        button
+                            .opacity(1.)
+                            .bg(footer_bg.blend(theme.primary.opacity(0.5)))
+                            .text_color(footer_bg.blend(theme.primary_foreground.opacity(0.5)))
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
-            );
+            ));
 
         let description =
             format!("Pick the game on {site}, then choose which of its tags to add and whether to use its banner.");
@@ -438,7 +450,9 @@ impl Render for LinkDialog {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(format!("Link {} on {site}", game.name)),
                             )
-                            .child(widgets::muted(description, cx)),
+                            // GPUI wraps when a line's trailing space passes the edge, where the
+                            // browser lets it hang; one space of slack wraps at the same word.
+                            .child(widgets::muted(description, cx).mr(px(-4.))),
                     )
                     .children(widgets::error_alert("link-error", &error, cx))
                     .child(
@@ -472,6 +486,13 @@ pub(super) fn cover(url: Option<&str>, w: f32, h: f32, cx: &mut App) -> AnyEleme
     );
     tile.child(img(std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))).size_full())
         .into_any_element()
+}
+
+/// shadcn's buttons have a transparent 1px border that their fill stops inside (`bg-clip-padding`),
+/// so a 32px button shows a 30px fill and is 2px wider than its padding. The kit's ghost and primary
+/// buttons have no border, so this keeps that ring as space around a 30px button.
+fn framed(button: Button) -> Div {
+    div().p(px(1.)).child(button.h(px(30.)).rounded(px(9.)))
 }
 
 /// shadcn's dialog close: a 28px ghost square with a 16px cross, 8px from the corner. The kit's is
