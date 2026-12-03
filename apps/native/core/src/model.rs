@@ -1094,8 +1094,21 @@ fn version_parts(label: &str) -> Option<Vec<VersionPart>> {
 
 /// Compares two game version labels; `None` when either has no version number.
 pub fn compare_game_versions(a: &str, b: &str) -> Option<Ordering> {
-    let left = version_parts(a)?;
-    let right = version_parts(b)?;
+    let mut left = version_parts(a)?;
+    let mut right = version_parts(b)?;
+    // A date written with a two-digit year ("25.12.19") is the same day as "2025-12-19".
+    let year = |parts: &[VersionPart]| match parts {
+        [VersionPart::Number(year), VersionPart::Number(_), VersionPart::Number(_), ..] => Some(*year),
+        _ => None,
+    };
+    if let (Some(x), Some(y)) = (year(&left), year(&right)) {
+        let full = |year: f64| (1900.0..2100.0).contains(&year);
+        if full(x) && y < 100.0 {
+            right[0] = VersionPart::Number(x - x % 100.0 + y);
+        } else if full(y) && x < 100.0 {
+            left[0] = VersionPart::Number(y - y % 100.0 + x);
+        }
+    }
     for index in 0..left.len().max(right.len()) {
         let (Some(x), Some(y)) = (left.get(index), right.get(index)) else {
             // A label with more parts is newer: 1.0.1 after 1.0, 1.0b after 1.0.
@@ -1154,15 +1167,23 @@ pub fn versions_in<S: AsRef<str>>(segments: &[S]) -> Vec<String> {
     versions.into_iter().collect()
 }
 
-/// This copy's version, from the last 3 folder names and the name: the last dotted one, else the
-/// last one. (String sort, so `1.9` beats `1.10`: Electron parity, see SUSPECT in metadata.md.)
-pub fn installed_version(game: &Game) -> Option<String> {
+/// This copy's version, from the last 3 folder names and the name. When they disagree ("v25.12.19"
+/// in the folder, "v2025.12.19" in the name), the one that matches `latest` (the linked thread's
+/// version), else the newest.
+pub fn installed_version(game: &Game, latest: Option<&str>) -> Option<String> {
     let mut segments: Vec<&str> = game.folder.split('/').collect();
     let start = segments.len().saturating_sub(3);
     segments.drain(..start);
     segments.push(&game.name);
     let versions = versions_in(&segments);
-    versions.iter().rev().find(|version| version.contains('.')).or(versions.last()).cloned()
+    let same = |version: &&String| {
+        latest.is_some_and(|latest| compare_game_versions(version, latest) == Some(Ordering::Equal))
+    };
+    versions
+        .iter()
+        .find(same)
+        .or_else(|| versions.iter().max_by(|a, b| compare_game_versions(a, b).unwrap_or(Ordering::Equal)))
+        .cloned()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1911,6 +1932,19 @@ mod tests {
         assert_eq!(compare_game_versions("Ch.3 v0.5", "0.5"), Some(Equal));
         assert_eq!(compare_game_versions("2026-02-14", "2026.01.31"), Some(Greater));
         assert_eq!(compare_game_versions("Final", "1.0"), None);
+        // The same day with a two-digit year, and words after the version.
+        assert_eq!(compare_game_versions("v2025-12-19 + DLC 1-3", "25.12.19"), Some(Equal));
+        assert_eq!(compare_game_versions("2025.12.20", "25.12.19"), Some(Greater));
+    }
+
+    #[test]
+    fn takes_the_copys_version_that_matches_the_thread_else_the_newest() {
+        let mut game = game("Handyman Fantasy v2025.12.19", &[]);
+        game.folder = "/games/Handyman_Fantasy_v25.12.19".into();
+        assert_eq!(installed_version(&game, Some("v2025-12-19 + DLC 1-3")).as_deref(), Some("2025.12.19"));
+        game.name = "Moon v1.10".into();
+        game.folder = "/games/Moon v1.9".into();
+        assert_eq!(installed_version(&game, None).as_deref(), Some("1.10"));
     }
 
     #[test]

@@ -157,7 +157,7 @@ fn check(core: &Aperto) -> Result<()> {
 
 /// What a check learned: this copy's version and F95zone's.
 pub(super) fn update_record(game: &Game, latest: String) -> Update {
-    Update { installed: model::installed_version(game), latest, checked_at: model::now_iso() }
+    Update { installed: model::installed_version(game, Some(&latest)), latest, checked_at: model::now_iso() }
 }
 
 /// Checks when adult content is on and the last check is missing or older than 12 h. Runs on
