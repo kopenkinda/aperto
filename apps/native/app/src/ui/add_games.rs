@@ -23,8 +23,14 @@ pub fn open(store: Option<StoreSite>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| AddGames::new(store, window, cx));
     let focus = view.read(cx).focus.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
-        // 896 inside a 1px border: Electron's edge is a ring outside its 896px box.
-        widgets::shell_dialog(dialog, window, cx).centered().close_button(false).w(px(898.)).child(view.clone())
+        // 896 by 85vh (at most 720) inside a 1px border: Electron's edge is a ring outside its box.
+        let height = (window.viewport_size().height * 0.85).min(px(720.)) + px(2.);
+        widgets::shell_dialog(dialog, window, cx)
+            .centered()
+            .close_button(false)
+            .w(px(898.))
+            .h(height)
+            .child(view.clone())
     });
     // The dialog itself takes focus, as Electron's does after a click: otherwise the kit focuses
     // the first button and rings it ("Sign in to Steam").
@@ -61,15 +67,15 @@ pub struct AddGames {
 impl AddGames {
     fn new(store: Option<StoreSite>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let snapshot = state.read(cx).snapshot.clone();
-        let shown = model::shown_stores(&snapshot.library);
         // Only a store the user chose is remembered; the fallback is worked out again next time.
         if store.is_some() {
             cx.default_global::<LastStore>().0 = store;
         }
-        let last = cx.default_global::<LastStore>().0.filter(|store| shown.contains(store));
+        let last = cx.default_global::<LastStore>().0;
+        let snapshot = &state.read(cx).snapshot;
+        let shown = model::shown_stores(&snapshot.library);
         let store = store
-            .or(last)
+            .or(last.filter(|store| shown.contains(store)))
             .or_else(|| {
                 // A store still checking its sign-in counts, so Add games does not open on Steam
                 // for the moment the check takes.
