@@ -1,5 +1,5 @@
-//! The Add games dialog: store list, owned games, "From a folder…" (spec: ui-settings.md §5).
-//! Opens as a dialog in the main window. Owner: ui-settings.
+//! The Discover tab: store list, owned games, "From a folder…" (spec: ui-settings.md §5, then
+//! the Add games dialog). Owner: ui-settings.
 
 use super::settings::accounts::AccountRow;
 use super::settings::widgets::{self, TaskState};
@@ -19,16 +19,12 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 
-/// Opens Add games in `window` on `store` (else the last or first signed-in store).
-pub fn open(store: Option<StoreSite>, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| AddGames::new(store, window, cx));
-    let focus = view.read(cx).focus.clone();
-    window.open_dialog(cx, move |dialog, window, cx| {
-        widgets::shell_dialog(dialog, window, cx).close_button(false).child(view.clone())
-    });
-    // The dialog itself takes focus, as Electron's does after a click: otherwise the kit focuses
-    // the first button and rings it ("Sign in to Steam").
-    focus.focus(window, cx);
+/// Discover for the Discover tab on `store` (else the last or first signed-in store). It takes
+/// focus itself, so the first button ("Sign in to Steam") shows no focus ring.
+pub fn open(store: Option<StoreSite>, window: &mut Window, cx: &mut App) -> Entity<Discover> {
+    let view = cx.new(|cx| Discover::new(store, window, cx));
+    view.read(cx).focus.clone().focus(window, cx);
+    view
 }
 
 /// The store picked last, kept while the app runs.
@@ -39,7 +35,7 @@ impl Global for LastStore {}
 /// Height of one owned-game row in the list, gap included.
 const ROW_HEIGHT: f32 = 58.;
 
-pub struct AddGames {
+pub struct Discover {
     state: Entity<AppState>,
     store: StoreSite,
     task: Entity<TaskState>,
@@ -58,7 +54,7 @@ pub struct AddGames {
     _subscriptions: Vec<Subscription>,
 }
 
-impl AddGames {
+impl Discover {
     fn new(store: Option<StoreSite>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         // Only a store the user chose is remembered; the fallback is worked out again next time.
@@ -71,7 +67,7 @@ impl AddGames {
         let store = store
             .or(last.filter(|store| shown.contains(store)))
             .or_else(|| {
-                // A store still checking its sign-in counts, so Add games does not open on Steam
+                // A store still checking its sign-in counts, so Discover does not open on Steam
                 // for the moment the check takes.
                 shown.iter().copied().find(|store| {
                     matches!(snapshot.account(*store), AccountState::SignedIn { .. } | AccountState::Checking)
@@ -112,7 +108,7 @@ impl AddGames {
         this
     }
 
-    fn select(&mut self, store: StoreSite, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn select(&mut self, store: StoreSite, window: &mut Window, cx: &mut Context<Self>) {
         self.store = store;
         cx.default_global::<LastStore>().0 = Some(store);
         self.sync(window, cx);
@@ -172,7 +168,6 @@ impl AddGames {
     }
 
     fn add_from_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.close_dialog(cx);
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -199,7 +194,7 @@ impl AddGames {
         .detach();
     }
 
-    /// The CrossOver rating for a title, looked up once per dialog.
+    /// The CrossOver rating for a title, looked up once per visit.
     fn rating(&mut self, title: &str, cx: &mut Context<Self>) -> Option<CrossoverRating> {
         if let Some(rating) = self.ratings.get(title) {
             return rating.clone();
@@ -320,7 +315,7 @@ impl AddGames {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let id = id.clone();
                             // A download that looks like a listed game is asked about, not shown as
-                            // an error, in the main window even when Add games has closed meanwhile.
+                            // an error, in the main window even when Discover was left meanwhile.
                             widgets::run(
                                 &this.task,
                                 cx,
@@ -464,7 +459,7 @@ fn stars(index: usize, rating: &CrossoverRating, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-impl Render for AddGames {
+impl Render for Discover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let store = self.store;
@@ -529,10 +524,11 @@ impl Render for AddGames {
             row.map(|row| row.into_any_element()).into_iter().collect()
         };
         let pane = div()
-            .flex_1()
-            .min_w_0()
+            .w_full()
+            .max_w(px(720.))
             .h_full()
-            .p_6()
+            .px_8()
+            .py_6()
             .flex()
             .flex_col()
             .gap_4()
@@ -549,24 +545,7 @@ impl Render for AddGames {
                     .child(widgets::muted(description, cx)),
             )
             .children(body);
-        widgets::nav_shell("Add games", nav, pane.into_any_element(), cx)
-            .id("add-games")
-            .track_focus(&self.focus)
-            .child(close_button())
+        let pane = div().flex_1().min_w_0().h_full().flex().justify_center().child(pane);
+        widgets::nav_shell(nav, pane.into_any_element(), cx).id("discover").track_focus(&self.focus)
     }
-}
-
-/// shadcn's dialog close: a 28px ghost square with a 16px cross, 8px from the corner. The kit's is
-/// 24 with a 14px cross, so the dialog opens with `close_button(false)` and draws this.
-fn close_button() -> Button {
-    Button::new("close")
-        .ghost()
-        .accessibility_label("Close")
-        .absolute()
-        .top_2()
-        .right_2()
-        .size(px(28.))
-        .px_0()
-        .child(crate::ui::common::icon(Hugeicon::Cancel01, 16.))
-        .on_click(|_, window, cx| window.close_dialog(cx))
 }

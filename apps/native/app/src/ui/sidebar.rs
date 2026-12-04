@@ -608,12 +608,7 @@ impl Sidebar {
                                 .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
                         )
                     })
-                    .child(downloads)
-                    .child(
-                        footer_button("add-games", Hugeicon::PlusSign, "Add games")
-                            .disabled(self.busy)
-                            .on_click(|_, window, cx| super::add_games::open(None, window, cx)),
-                    ),
+                    .child(downloads),
             )
             .into_any_element()
     }

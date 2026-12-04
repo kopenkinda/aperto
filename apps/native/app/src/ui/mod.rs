@@ -1,7 +1,7 @@
 //! Views. Shared module list; only the integrator changes it. Owners per file in CONTRACT.md.
 
-pub mod add_games;
 pub mod common;
+pub mod discover;
 pub mod disk_usage;
 pub mod downloads;
 pub mod f95_link;

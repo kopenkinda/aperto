@@ -877,21 +877,6 @@ impl Render for Settings {
             Page::Hooks => self.hooks_page(cx),
         };
         let error = self.task.read(cx).error.clone();
-        let theme = cx.theme();
-        // The page nav takes the Library sidebar's place, so switching tabs keeps the layout.
-        let nav = div()
-            .w(px(256.))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .p_2()
-            .pt_3()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .children(nav);
         let pane = div().id("settings-pane").flex_1().min_w_0().h_full().overflow_y_scroll().child(
             div()
                 .max_w(px(720.))
@@ -905,14 +890,6 @@ impl Render for Settings {
                 .children(widgets::error_alert("settings-error", &error, cx))
                 .children(body),
         );
-        div()
-            .id("settings")
-            .track_focus(&self.focus)
-            .size_full()
-            .flex()
-            .text_sm()
-            .text_color(theme.foreground)
-            .child(nav)
-            .child(pane)
+        widgets::nav_shell(nav, pane.into_any_element(), cx).id("settings").track_focus(&self.focus)
     }
 }

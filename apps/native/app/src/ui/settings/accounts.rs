@@ -1,4 +1,4 @@
-//! One account row (spec: ui-settings.md §3), used by Settings > Accounts and by Add games for a
+//! One account row (spec: ui-settings.md §3), used by Settings > Accounts and by Discover for a
 //! store that is not signed in. It reads only the snapshot's `AccountState`. F95zone signs in in
 //! the user's browser; the row waits for it with a Cancel button.
 
@@ -14,7 +14,7 @@ use aperto_core::task::Cancel;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::{prelude::*, *};
 
 const ITCH_KEYS_PAGE: &str = "https://itch.io/user/settings/api-keys";
@@ -23,7 +23,7 @@ const EXPIRED: &str = "Session expired. Sign in again.";
 
 pub struct AccountRow {
     pub store: StoreSite,
-    /// Settings offers "Your games"; Add games already shows them.
+    /// Settings offers "Your games"; Discover already shows them.
     library_button: bool,
     task: Entity<TaskState>,
     state: Entity<AppState>,
@@ -177,12 +177,6 @@ impl AccountRow {
         );
     }
 
-    fn your_games(&self, window: &mut Window, cx: &mut App) {
-        let store = self.store;
-        window.close_dialog(cx);
-        crate::ui::add_games::open(Some(store), window, cx);
-    }
-
     fn signed_in(&self, name: &str, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         let store = self.store;
         let library = &self.state.read(cx).snapshot.library;
@@ -210,7 +204,7 @@ impl AccountRow {
                         .outline()
                         .icon(Hugeicon::Download04)
                         .label("Your games")
-                        .on_click(cx.listener(|this, _, window, cx| this.your_games(window, cx))),
+                        .on_click(move |_, _, cx| crate::window::open_discover(Some(store), cx)),
                 )
             })
             .child(

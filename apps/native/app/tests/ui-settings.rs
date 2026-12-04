@@ -1,4 +1,4 @@
-//! Headless tests for the store account rows (Settings > Accounts, Add games): each
+//! Headless tests for the store account rows (Settings > Accounts, Discover): each
 //! `AccountState` shows its own copy and controls.
 
 use aperto_app::state::AppState;

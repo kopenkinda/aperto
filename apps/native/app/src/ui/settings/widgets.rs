@@ -1,4 +1,4 @@
-//! Pieces shared by Settings, Add games, the tag manager, the downloads popover and the link
+//! Pieces shared by Settings, Discover, the tag manager, the downloads popover and the link
 //! dialog: the task pattern (Electron `useTask`), field rows with rich hints, alerts, store and
 //! agent logos, remote images, and copy helpers.
 
@@ -8,7 +8,6 @@ use crate::ui::common::{self, Hugeicon};
 use aperto_core::model::Site;
 use aperto_core::{Aperto, Result};
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
@@ -290,38 +289,28 @@ pub fn cover(url: Option<&str>, w: Pixels, h: Pixels, cx: &mut App) -> AnyElemen
     }
 }
 
-/// The dialog shell Settings and Add games share: a 192px nav on the sidebar color beside a
-/// scrolling pane. It is laid over the dialog's body rather than sized to it: the body scrolls
-/// and a percentage height inside it takes the content's, which scrolled the nav away with it.
-/// The body's padding box reaches 3px (the kit's focus ring width) past the dialog's top and
-/// bottom, hence the insets.
-pub fn nav_shell(title: &'static str, nav: Vec<AnyElement>, pane: AnyElement, cx: &App) -> Div {
+/// A tab with its own page list where the Library sidebar sits, so switching tabs keeps the
+/// layout (Discover, Settings).
+pub fn nav_shell(nav: Vec<AnyElement>, pane: AnyElement, cx: &App) -> Div {
     let theme = cx.theme();
     div()
-        .absolute()
-        .top(px(3.))
-        .bottom(px(3.))
-        .left_0()
-        .right_0()
+        .size_full()
         .flex()
-        .overflow_hidden()
-        .rounded(px(14.))
         .text_sm()
         .text_color(theme.foreground)
         .child(
             div()
-                .w(px(192.))
+                .w(px(256.))
                 .h_full()
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
                 .p_2()
-                .pt_4()
+                .pt_3()
                 .bg(theme.sidebar)
                 .border_r_1()
                 .border_color(theme.sidebar_border)
-                .child(div().px_2().pb_3().type_base().font_weight(FontWeight::MEDIUM).child(title))
                 .children(nav),
         )
         .child(pane)
@@ -356,13 +345,6 @@ pub fn nav_item(
 /// A muted Hugeicon at 16px, as nav items use.
 pub fn nav_icon(icon: Hugeicon, cx: &App) -> AnyElement {
     Icon::new(icon).size(px(16.)).text_color(cx.theme().muted_foreground).into_any_element()
-}
-
-/// The dialog around a nav shell: centered, 896 wide, 85% of the window high (at most 720), no
-/// padding. Electron's edge is a ring outside that box, so the kit's border adds 1px each side.
-pub fn shell_dialog(dialog: Dialog, window: &Window, cx: &App) -> Dialog {
-    let height = (window.viewport_size().height * 0.85).min(px(720.));
-    dialog.centered().w(px(898.)).h(height + px(2.)).p_0().rounded(px(14.)).bg(cx.theme().popover)
 }
 
 /// "5 minutes ago", "yesterday" (Intl.RelativeTimeFormat "en", numeric auto), for ISO `time`.

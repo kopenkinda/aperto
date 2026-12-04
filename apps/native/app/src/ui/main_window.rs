@@ -1,13 +1,15 @@
-//! The main window: a 48px tab bar across the top (Library, Disk usage, and Settings on the
-//! right), under it the current tab, and the toast stack (library error, sidebar error, scan
+//! The main window: a 48px tab bar across the top (Library, Discover, Disk usage, and Settings
+//! on the right), under it the current tab, and the toast stack (library error, sidebar error, scan
 //! summary). Owner: ui-main.
 
+use super::discover::{self, Discover};
 use super::settings::{self, Settings};
 use super::{common, disk_usage, game_page::GamePage, sidebar::Sidebar};
 use crate::state::AppState;
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::model::Slot;
+use aperto_core::model::StoreSite;
 use aperto_core::scan::ScanReport;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -22,6 +24,7 @@ use std::time::Duration;
 pub enum Tab {
     #[default]
     Library,
+    Discover,
     DiskUsage,
     Settings,
 }
@@ -30,6 +33,7 @@ impl Tab {
     fn title(self) -> &'static str {
         match self {
             Tab::Library => "Library",
+            Tab::Discover => "Discover",
             Tab::DiskUsage => "Disk usage",
             Tab::Settings => "Settings",
         }
@@ -38,6 +42,7 @@ impl Tab {
     fn icon(self) -> Hugeicon {
         match self {
             Tab::Library => Hugeicon::Library,
+            Tab::Discover => Hugeicon::Compass,
             Tab::DiskUsage => Hugeicon::HardDrive,
             Tab::Settings => Hugeicon::Settings02,
         }
@@ -53,8 +58,10 @@ pub struct MainWindow {
     pub sidebar: Entity<Sidebar>,
     pub page: Entity<GamePage>,
     pub tab: Tab,
-    /// Exists while the Settings tab is shown; dropping it saves a hook still being edited.
+    /// Exist while their tab is shown, so each visit reads afresh; dropping Settings saves a hook
+    /// still being edited.
     settings: Option<Entity<Settings>>,
+    discover: Option<Entity<Discover>>,
     /// Image addresses seen per game and slot, to drop GPUI's cached pixels when one changes.
     images: HashMap<(String, Slot), (String, PathBuf)>,
     /// The scan summary dismissed last (by `finished_at`), and the summary's own state.
@@ -98,6 +105,7 @@ impl MainWindow {
             page,
             tab: Tab::default(),
             settings: None,
+            discover: None,
             images: HashMap::new(),
             dismissed_scan: None,
             scan_expanded: false,
@@ -112,15 +120,35 @@ impl MainWindow {
 
     /// Disk usage is measured again on every visit, as games and other files grow meanwhile.
     pub fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        if tab == Tab::Settings {
-            return self.show_settings(None, window, cx);
+        match tab {
+            Tab::Settings => return self.show_settings(None, window, cx),
+            Tab::Discover => return self.show_discover(None, window, cx),
+            Tab::DiskUsage if self.tab != tab => self.state.update(cx, |state, cx| state.measure_disk(cx)),
+            _ => {}
         }
-        if tab == Tab::DiskUsage && self.tab != tab {
-            self.state.update(cx, |state, cx| state.measure_disk(cx));
+        self.switch(tab, cx);
+    }
+
+    /// Shows `tab`, dropping the views of the tabs left.
+    fn switch(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if tab != Tab::Settings {
+            self.settings = None;
         }
-        self.settings = None;
+        if tab != Tab::Discover {
+            self.discover = None;
+        }
         self.tab = tab;
         cx.notify();
+    }
+
+    /// The Discover tab on `store`, else on the store it shows (or the last one).
+    pub fn show_discover(&mut self, store: Option<StoreSite>, window: &mut Window, cx: &mut Context<Self>) {
+        match (&self.discover, store) {
+            (Some(discover), Some(store)) => discover.update(cx, |discover, cx| discover.select(store, window, cx)),
+            (Some(_), None) => {}
+            (None, store) => self.discover = Some(discover::open(store, window, cx)),
+        }
+        self.switch(Tab::Discover, cx);
     }
 
     /// The Settings tab on `page`, else on the page it shows (or showed last).
@@ -130,8 +158,7 @@ impl MainWindow {
             (Some(_), None) => {}
             (None, page) => self.settings = Some(settings::open(page, window, cx)),
         }
-        self.tab = Tab::Settings;
-        cx.notify();
+        self.switch(Tab::Settings, cx);
     }
 
     /// Opens a game's page from another tab.
@@ -171,6 +198,7 @@ impl MainWindow {
             .border_b_1()
             .border_color(theme.sidebar_border)
             .child(tab(Tab::Library))
+            .child(tab(Tab::Discover))
             .child(tab(Tab::DiskUsage))
             .child(div().flex_1())
             .child(tab(Tab::Settings))
@@ -385,6 +413,9 @@ impl Render for MainWindow {
                 )
                 .into_any_element(),
             Tab::DiskUsage => disk_usage::render(self.state.read(cx), cx),
+            Tab::Discover => {
+                self.discover.clone().map(IntoElement::into_any_element).unwrap_or_else(|| Empty.into_any_element())
+            }
             Tab::Settings => {
                 self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| Empty.into_any_element())
             }

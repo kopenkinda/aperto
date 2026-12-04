@@ -5,6 +5,7 @@
 //! in `cx.defer`, as everything here does.
 
 use crate::ui::{main_window::MainWindow, settings};
+use aperto_core::model::StoreSite;
 use gpui_kit::{prelude::*, *};
 
 /// The main window's handle (Settings and every dialog open inside it).
@@ -38,10 +39,19 @@ pub fn open_main(cx: &mut App) {
 /// Shows the main window's Settings tab on `page` if given, else on the last page shown. When
 /// Settings is already shown it only switches the page.
 pub fn open_settings(page: Option<settings::Page>, cx: &mut App) {
+    with_main_view(cx, move |main, window, cx| main.show_settings(page, window, cx));
+}
+
+/// Shows the main window's Discover tab on `store` if given, as [`open_settings`] does.
+pub fn open_discover(store: Option<StoreSite>, cx: &mut App) {
+    with_main_view(cx, move |main, window, cx| main.show_discover(store, window, cx));
+}
+
+fn with_main_view(cx: &mut App, f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static) {
     with_main_window(cx, move |window, cx| {
         let main = window.root::<gpui_kit::base::Root>().flatten().map(|root| root.read(cx).view().clone());
         if let Some(Ok(main)) = main.map(|view| view.downcast::<MainWindow>()) {
-            main.update(cx, |main, cx| main.show_settings(page, window, cx));
+            main.update(cx, |main, cx| f(main, window, cx));
         }
     });
 }

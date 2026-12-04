@@ -174,8 +174,9 @@ fn capture_every_state() {
             None
         });
     }
-    shoot("add-games", &|s| {
-        s.with(|window, cx| window.click("add-games", cx));
+    shoot("discover", &|s| {
+        s.cx.update(|cx| window::open_discover(None, cx));
+        s.settle();
         None
     });
     shoot("remove-dialog", &|s| {

@@ -539,6 +539,7 @@ hugeicons! {
     CancelCircle = "cancel-circle",
     CircleArrowUp01 = "circle-arrow-up-01",
     CommandLine = "command-line",
+    Compass = "compass",
     Computer = "computer",
     ComputerTerminal01 = "computer-terminal-01",
     Cpu = "cpu",
