@@ -140,6 +140,22 @@ fn capture_every_state() {
             None
         });
     }
+    for (name, menu) in [("collections", false), ("collections-menu", true)] {
+        shoot(name, &|s| {
+            s.command(|core| {
+                use aperto_core::settings::create_collection;
+                let id = |name: &str| core.library().listed().find(|game| game.name == name).unwrap().id.clone();
+                create_collection(core, "Weekend", vec![id("Moonlit Garden"), id("Ashen Road")], None)?;
+                let horror = aperto_core::model::Filters { tags: vec!["horror".into()], ..Default::default() };
+                create_collection(core, "Horror", Vec::new(), Some(horror)).map(drop)
+            });
+            let row = s.select("Moonlit Garden");
+            if menu {
+                s.with(|window, cx| window.right_click(("game-row", row), cx));
+            }
+            None
+        });
+    }
     shoot("main-renpy", &|s| {
         s.select("Moonlit Garden");
         None
@@ -455,15 +471,24 @@ impl Session {
     }
 
     /// Clicks the game's sidebar row and returns its position.
+    /// Clicks the game's first sidebar row and returns its position. Rows are tried in order: a
+    /// game can show in several sections, so its place in the list is not its row's.
     fn select(&mut self, name: &str) -> usize {
-        let row = self
-            .read(|state| state.visible_games().iter().position(|game| game.name == name))
-            .unwrap_or_else(|| panic!("{name} is not listed"));
-        self.with(|window, cx| window.click(("game-row", row), cx));
-        let shown = self.read(|state| state.shown_game().map(|game| game.name.clone()));
-        assert_eq!(shown.as_deref(), Some(name));
+        let mut row = 0;
+        loop {
+            assert!(self.has_row(row), "{name} is not listed");
+            self.with(|window, cx| window.click(("game-row", row), cx));
+            if self.read(|state| state.shown_game().is_some_and(|game| game.name == name)) {
+                break;
+            }
+            row += 1;
+        }
         self.settle();
         row
+    }
+
+    fn has_row(&mut self, row: usize) -> bool {
+        self.with(|window, _| window.try_find(("game-row", row)).is_some())
     }
 
     /// The Settings tab on `page`.

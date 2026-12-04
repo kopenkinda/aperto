@@ -89,7 +89,10 @@ impl MainWindow {
         // So does the window's look.
         if let Some(data_dir) = data_dir {
             let prefs = crate::prefs::load(&data_dir);
-            state.update(cx, |state, _| state.sort = prefs.sort);
+            state.update(cx, |state, _| {
+                state.sort = prefs.sort;
+                state.collapsed = prefs.collapsed;
+            });
             crate::theme::set_look(prefs.look, window, cx);
         }
         let page = cx.new(|cx| GamePage::new(window, cx));

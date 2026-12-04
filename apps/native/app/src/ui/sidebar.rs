@@ -44,24 +44,28 @@ pub fn archive_selection(entry: &ArchivedEntry) -> String {
     format!("{ARCHIVE_PREFIX}{}", entry.path.display())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Row {
+    /// A section's heading; clicking it folds the section. `key` is what
+    /// [`AppState::collapsed`] keeps; `collection` is set for a collection's heading.
     Heading {
-        label: &'static str,
+        label: SharedString,
         count: usize,
         first: bool,
+        key: SharedString,
+        collapsed: bool,
+        collection: bool,
+        drop_into: Option<SharedString>,
     },
-    /// `index` into the snapshot's games; `position` among the listed games (the row id).
-    Game {
-        index: usize,
-        position: usize,
-    },
+    /// `index` into the snapshot's games; `position` among the game rows (the row id).
+    /// `drop_into`: the section a game dropped on this row joins (see [`Sidebar::drop_game`]).
+    Game { index: usize, position: usize, drop_into: Option<SharedString> },
     /// Index into the snapshot's archives.
     Archive(usize),
 }
 
 impl Row {
-    fn height(self) -> Pixels {
+    fn height(&self) -> Pixels {
         match self {
             Row::Heading { first: true, .. } => px(20.),
             Row::Heading { .. } => px(28.),
@@ -83,6 +87,7 @@ struct RowsKey {
     search: String,
     filters: Filters,
     sort: Sort,
+    collapsed: Vec<String>,
 }
 
 impl RowsKey {
@@ -97,6 +102,7 @@ impl RowsKey {
             search: state.search.clone(),
             filters: state.filters.clone(),
             sort: state.sort,
+            collapsed: state.collapsed.clone(),
         }
     }
 }
@@ -221,7 +227,7 @@ impl Sidebar {
         .detach();
     }
 
-    fn act(
+    pub(crate) fn act(
         &mut self,
         cx: &mut Context<Self>,
         work: impl FnOnce(&Arc<Aperto>) -> aperto_core::Result<()> + Send + 'static,
@@ -293,6 +299,39 @@ impl Sidebar {
         }
     }
 
+    /// Makes `element` take dropped games into the section `target`, lit while one is over it.
+    fn drop_target<E: InteractiveElement>(&self, element: E, target: SharedString, cx: &Context<Self>) -> E {
+        let lit = palette::blue_500();
+        element
+            .drag_over::<DraggedGame>(move |style, _, _, _| style.bg(lit.opacity(0.2)).text_color(lit))
+            .on_drop(cx.listener(move |this, game: &DraggedGame, _, cx| this.drop_game(&target, game, cx)))
+    }
+
+    /// A game dropped on a section: Favorites stars it, a hand-picked collection takes it in.
+    fn drop_game(&mut self, target: &str, game: &DraggedGame, cx: &mut Context<Self>) {
+        let (target, id) = (target.to_string(), game.id.clone());
+        self.act(cx, move |core| match target.as_str() {
+            "favorites" => aperto_core::settings::set_favorite(core, &id, true),
+            collection => aperto_core::settings::set_in_collection(core, collection, &id, true),
+        });
+    }
+
+    /// Folds a sidebar section shut, or opens it, and remembers that.
+    fn toggle_section(&mut self, key: String, cx: &mut Context<Self>) {
+        let collapsed = self.state.update(cx, |state, cx| {
+            if !state.collapsed.contains(&key) {
+                state.collapsed.push(key);
+            } else {
+                state.collapsed.retain(|shut| *shut != key);
+            }
+            cx.notify();
+            state.collapsed.clone()
+        });
+        if let Some(data_dir) = self.data_dir(cx) {
+            crate::prefs::update(&data_dir, |prefs| prefs.collapsed = collapsed);
+        }
+    }
+
     fn data_dir(&self, cx: &App) -> Option<PathBuf> {
         self.state.read(cx).core.as_ref().map(|core| core.data_dir.clone())
     }
@@ -313,27 +352,52 @@ impl Sidebar {
         let mut elements = Vec::with_capacity(range.len());
         for row in &rows[range] {
             elements.push(match *row {
-                Row::Heading { label, count, first } => div()
-                    .h(row.height())
-                    .w_full()
-                    .px_2()
-                    .when(!first, |this| this.pt_2())
-                    .pb_1()
-                    .flex()
-                    .justify_between()
-                    .items_end()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child(label)
-                    .child(
-                        div().font_weight(FontWeight::NORMAL).font_features(common::tabular()).child(count.to_string()),
-                    )
-                    .into_any_element(),
-                Row::Game { index, position } => {
+                Row::Heading { ref label, count, first, ref key, collapsed, collection, ref drop_into } => {
+                    let (toggle, menu_key, name) = (key.clone(), key.clone(), label.clone());
+                    let weak = cx.entity().downgrade();
+                    let heading = div()
+                        .id(ElementId::Name(key.clone()))
+                        .h(row.height())
+                        .w_full()
+                        .px_2()
+                        .when(!first, |this| this.pt_2())
+                        .pb_1()
+                        .flex()
+                        .items_end()
+                        .gap_1()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(theme.foreground))
+                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::NORMAL)
+                                .font_features(common::tabular())
+                                .child(count.to_string()),
+                        )
+                        .child(
+                            common::icon(if collapsed { Hugeicon::ArrowRight01 } else { Hugeicon::ArrowDown01 }, 12.)
+                                .mb(px(2.)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(toggle.to_string(), cx)))
+                        .when_some(drop_into.clone(), |this, target| self.drop_target(this, target, cx));
+                    if collection {
+                        heading
+                            .context_menu(move |menu, _, _| {
+                                super::collections::heading_menu(menu, &weak, &menu_key, &name)
+                            })
+                            .into_any_element()
+                    } else {
+                        heading.into_any_element()
+                    }
+                }
+                Row::Game { index, position, ref drop_into } => {
                     let game = &snapshot.library.games[index];
                     let selected = shown.as_deref() == Some(game.id.as_str());
-                    self.game_row(game, position, selected, snapshot, data_dir.as_deref(), cx).into_any_element()
+                    self.game_row(game, position, selected, drop_into.clone(), snapshot, data_dir.as_deref(), cx)
+                        .into_any_element()
                 }
                 Row::Archive(index) => {
                     let entry = &snapshot.archives[index];
@@ -351,11 +415,14 @@ impl Sidebar {
         game: &model::Game,
         position: usize,
         selected: bool,
+        drop_into: Option<SharedString>,
         snapshot: &Snapshot,
         data_dir: Option<&Path>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
+        let tile_file = common::image_file(game, model::Slot::Icon, data_dir)
+            .map(|file| common::thumbnail(&file, game.image(model::Slot::Icon).unwrap_or_default(), 48));
         let running = snapshot.is_running(&game.id);
         let missing = snapshot.is_missing(&game.id);
         let active = snapshot.is_active(&game.id);
@@ -401,6 +468,11 @@ impl Sidebar {
                     }
                 }
             }))
+            .when_some(drop_into, |this, target| self.drop_target(this, target, cx))
+            .on_drag(
+                DraggedGame { id: id.clone(), name: game.name.clone().into(), tile: tile_file },
+                |game, _, _, cx| cx.new(|_| game.clone()),
+            )
             .context_menu(move |menu, window, cx| game_menu(menu, &weak, &id, window, cx))
     }
 
@@ -471,7 +543,25 @@ impl Sidebar {
                     .child(self.sort_and_filter(&filters, cx)),
             )
             .when(!chip_elements.is_empty(), |this| {
-                this.child(div().mt_2().flex().flex_wrap().gap_1().children(chip_elements))
+                let weak = cx.entity().downgrade();
+                let save = div()
+                    .id("save-filters")
+                    .h_6()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded(px(8.))
+                    .px_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.secondary).text_color(theme.foreground))
+                    .child(common::icon(Hugeicon::FolderLibrary, 12.))
+                    .child("Save as collection")
+                    .on_click(move |_, window, cx| {
+                        super::collections::save_filters(weak.clone(), filters.clone(), window, cx)
+                    });
+                this.child(div().mt_2().flex().flex_wrap().gap_1().children(chip_elements).child(save))
             })
             .into_any_element()
     }
@@ -619,17 +709,57 @@ fn rows(state: &AppState) -> (Vec<Row>, usize) {
     let index: HashMap<&str, usize> =
         snapshot.library.games.iter().enumerate().map(|(index, game)| (game.id.as_str(), index)).collect();
     let visible = state.visible_games();
-    let favorites = visible.iter().filter(|game| game.is_favorite()).count();
-    let headings = favorites > 0 && favorites < visible.len();
-    let mut rows = Vec::with_capacity(visible.len() + 3);
-    for (position, game) in visible.iter().enumerate() {
-        if headings && position == 0 {
-            rows.push(Row::Heading { label: "Favorites", count: favorites, first: true });
+    let collections = super::collections::sorted(&snapshot.library.collections);
+    let now = model::now_ms();
+    let member = |collection: &model::Collection, game: &model::Game| match &collection.filter {
+        Some(filter) => model::matches_game(game, filter, "", &snapshot.running, &snapshot.missing, now),
+        None => collection.games.contains(&game.id),
+    };
+    // Steam's sections: Favorites, each collection, then the games in none of them. A game can
+    // be in several. Without collections, headings show only when both kinds of game do.
+    let mut sections: Vec<(SharedString, SharedString, bool, Vec<&model::Game>)> = Vec::new();
+    sections.push((
+        "Favorites".into(),
+        "favorites".into(),
+        false,
+        visible.iter().copied().filter(|game| game.is_favorite()).collect(),
+    ));
+    for collection in &collections {
+        let games = visible.iter().copied().filter(|game| member(collection, game)).collect();
+        sections.push((collection.name.clone().into(), collection.id.clone().into(), true, games));
+    }
+    let rest: Vec<&model::Game> = visible
+        .iter()
+        .copied()
+        .filter(|game| !game.is_favorite() && !collections.iter().any(|collection| member(collection, game)))
+        .collect();
+    let headings = !collections.is_empty() || (!sections[0].3.is_empty() && !rest.is_empty());
+    let label = if collections.is_empty() { "Games" } else { "Uncategorized" };
+    sections.push((label.into(), "games".into(), false, rest));
+    // Empty collections stay in sight (so a new one shows) unless a search or filter is on.
+    let narrowed = !state.search.trim().is_empty() || !state.filters.is_empty();
+    let mut rows = Vec::with_capacity(visible.len() + sections.len() + 1);
+    let mut position = 0;
+    for (label, key, collection, games) in sections {
+        if games.is_empty() && (!collection || narrowed) {
+            continue;
         }
-        if headings && position == favorites {
-            rows.push(Row::Heading { label: "Games", count: visible.len() - favorites, first: false });
+        let collapsed = headings && state.collapsed.iter().any(|shut| *shut == *key);
+        // Games can be dropped into Favorites and hand-picked collections; the others decide
+        // their games themselves.
+        let hand_picked = collections.iter().any(|found| found.id == *key && found.filter.is_none());
+        let drop_into = (headings && (key == "favorites" || hand_picked)).then(|| key.clone());
+        if headings {
+            let first = rows.is_empty();
+            let drop_into = drop_into.clone();
+            rows.push(Row::Heading { label, count: games.len(), first, key, collapsed, collection, drop_into });
         }
-        rows.push(Row::Game { index: index[game.id.as_str()], position });
+        if !collapsed {
+            for game in games {
+                rows.push(Row::Game { index: index[game.id.as_str()], position, drop_into: drop_into.clone() });
+                position += 1;
+            }
+        }
     }
     // Archives have no tags, kind or status, so any filter hides them; the name search applies.
     let query = model::parse_search(&state.search);
@@ -643,8 +773,19 @@ fn rows(state: &AppState) -> (Vec<Row>, usize) {
         .map(|(index, _)| index)
         .collect();
     if !archives.is_empty() {
-        rows.push(Row::Heading { label: "Archived", count: archives.len(), first: rows.is_empty() });
-        rows.extend(archives.into_iter().map(Row::Archive));
+        let collapsed = state.collapsed.iter().any(|shut| shut == "archived");
+        rows.push(Row::Heading {
+            label: "Archived".into(),
+            count: archives.len(),
+            first: rows.is_empty(),
+            key: "archived".into(),
+            collapsed,
+            collection: false,
+            drop_into: None,
+        });
+        if !collapsed {
+            rows.extend(archives.into_iter().map(Row::Archive));
+        }
     }
     (rows, visible.len())
 }
@@ -675,6 +816,36 @@ pub(crate) fn row_tile(game: &model::Game, data_dir: Option<&Path>, cx: &App) ->
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.muted_foreground)
             .child(first_letter(&game.name)),
+    }
+}
+
+/// A game being dragged onto a sidebar section, and the pill that follows the pointer.
+#[derive(Clone)]
+pub struct DraggedGame {
+    id: String,
+    name: SharedString,
+    tile: Option<Arc<Image>>,
+}
+
+impl Render for DraggedGame {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .h_8()
+            .max_w(px(240.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(8.))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .text_sm()
+            .text_color(theme.popover_foreground)
+            .when_some(self.tile.clone(), |this, tile| this.child(img(tile).size_5().rounded(px(4.))))
+            .child(div().truncate().child(self.name.clone()))
     }
 }
 
@@ -750,7 +921,7 @@ fn game_menu(
     let foreground = cx.theme().popover_foreground;
     let item = |label: &'static str, icon: Icon, disabled: bool| menu_item(label, icon, None, disabled, foreground);
 
-    let mut menu = menu
+    let menu = menu
         .min_w(px(224.))
         .item(
             item(
@@ -783,7 +954,8 @@ fn game_menu(
             .on_click(menu_action(sidebar, id, move |this, id, _, cx| {
                 this.act(cx, move |core| aperto_core::settings::set_favorite(core, &id, !favorite))
             })),
-        )
+        );
+    let mut menu = super::collections::add_to_menu(menu, sidebar, id, window, cx)
         .item(
             item("Show in Finder", common::icon(Hugeicon::FolderOpen, 16.), false)
                 .on_click(move |_, _, cx| cx.reveal_path(&root)),

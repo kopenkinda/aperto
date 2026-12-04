@@ -1,5 +1,5 @@
-//! UI preferences that are not library data: the sidebar sort, the last Settings page and the
-//! window's look, in
+//! UI preferences that are not library data: the sidebar sort and folded sections, the last
+//! Settings page and the window's look, in
 //! `<data>/ui.json` (Electron kept them in localStorage). Owner: ui-main.
 
 use crate::theme::Look;
@@ -13,6 +13,8 @@ pub struct Prefs {
     /// The Settings page shown last, by its key (`library`, `runtimes`, …); Settings owns the keys.
     pub settings_page: Option<String>,
     pub look: Look,
+    /// [`crate::state::AppState::collapsed`].
+    pub collapsed: Vec<String>,
 }
 
 const ORDERS: [(SortOrder, &str); 4] = [
@@ -35,6 +37,7 @@ pub fn load(data_dir: &Path) -> Prefs {
             blur: value["windowBlur"].as_bool().unwrap_or(true),
             status_bar: value["alwaysShowStatusBar"] == true,
         },
+        collapsed: serde_json::from_value(value["collapsedSections"].clone()).unwrap_or_default(),
     }
 }
 
@@ -48,6 +51,7 @@ pub fn save(data_dir: &Path, prefs: &Prefs) {
         "windowOpacity": prefs.look.opacity,
         "windowBlur": prefs.look.blur,
         "alwaysShowStatusBar": prefs.look.status_bar,
+        "collapsedSections": prefs.collapsed,
     });
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     if let Err(error) = aperto_core::store::atomic_write(&data_dir.join("ui.json"), text.as_bytes(), 0o644, None) {

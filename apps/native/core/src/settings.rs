@@ -1,9 +1,9 @@
-//! Library-wide settings and other one-field edits (Electron commands of the same names).
-//! Complete; owned by the integrator.
+//! Library-wide settings, other one-field edits (Electron commands of the same names), and the
+//! sidebar's collections. Owned by the integrator.
 
 use crate::Aperto;
-use crate::error::Result;
-use crate::model::{HookEvent, Site, StoreSite};
+use crate::error::{Result, bail};
+use crate::model::{Collection, Filters, HookEvent, Site, StoreSite};
 use std::sync::Arc;
 
 /// Saves the games folder as picked (`None` stops using it; games stay). The caller then runs a
@@ -94,6 +94,56 @@ pub fn set_favorite(core: &Aperto, id: &str, favorite: bool) -> Result<()> {
     })
 }
 
+/// Adds a collection and returns its id: hand-picked with `games`, or dynamic with `filter`.
+pub fn create_collection(core: &Aperto, name: &str, games: Vec<String>, filter: Option<Filters>) -> Result<String> {
+    let name = collection_name(name)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    core.store.update(|library| {
+        library.collections.push(Collection { id: id.clone(), name, games, filter });
+        Ok(())
+    })?;
+    Ok(id)
+}
+
+pub fn rename_collection(core: &Aperto, id: &str, name: &str) -> Result<()> {
+    let name = collection_name(name)?;
+    core.store.update(|library| {
+        if let Some(collection) = library.collections.iter_mut().find(|collection| collection.id == id) {
+            collection.name = name;
+        }
+        Ok(())
+    })
+}
+
+/// Removes the collection only; its games stay in the library.
+pub fn delete_collection(core: &Aperto, id: &str) -> Result<()> {
+    core.store.update(|library| {
+        library.collections.retain(|collection| collection.id != id);
+        Ok(())
+    })
+}
+
+/// Adds a game to a hand-picked collection, or takes it out.
+pub fn set_in_collection(core: &Aperto, collection: &str, game: &str, member: bool) -> Result<()> {
+    core.store.update(|library| {
+        if let Some(collection) = library.collections.iter_mut().find(|found| found.id == collection) {
+            collection.games.retain(|id| id != game);
+            if member {
+                collection.games.push(game.to_string());
+            }
+        }
+        Ok(())
+    })
+}
+
+fn collection_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        bail!("Enter a collection name between 1 and 80 characters.");
+    }
+    Ok(name.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +162,27 @@ mod tests {
         set_hook(&core, HookEvent::GameEnd, "open -a Slack").unwrap();
         set_hook(&core, HookEvent::GameEnd, "   ").unwrap();
         assert_eq!(core.library().hook(HookEvent::GameEnd), None);
+    }
+
+    #[test]
+    fn keeps_collections_across_a_reopen() {
+        use crate::model::{Filters, Kind};
+        let dir = tempfile::tempdir().unwrap();
+        let core = Aperto::open(dir.path()).unwrap();
+        let picked = create_collection(&core, " Weekend ", vec!["a".into()], None).unwrap();
+        let filter = Filters { tags: vec!["horror".into()], kinds: vec![Kind::Nwjs], ..Default::default() };
+        let dynamic = create_collection(&core, "Horror", Vec::new(), Some(filter.clone())).unwrap();
+        set_in_collection(&core, &picked, "b", true).unwrap();
+        set_in_collection(&core, &picked, "a", false).unwrap();
+        rename_collection(&core, &dynamic, "Scary").unwrap();
+        assert!(create_collection(&core, "  ", Vec::new(), None).is_err());
+        drop(core);
+        let collections = Aperto::open(dir.path()).unwrap().library().collections;
+        assert_eq!(collections.len(), 2);
+        assert_eq!(
+            (collections[0].name.as_str(), collections[0].games.as_slice()),
+            ("Weekend", ["b".to_string()].as_slice())
+        );
+        assert_eq!((collections[1].name.as_str(), collections[1].filter.as_ref()), ("Scary", Some(&filter)));
     }
 }

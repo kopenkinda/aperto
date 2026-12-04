@@ -22,6 +22,8 @@ pub struct AppState {
     pub search: String,
     pub filters: Filters,
     pub sort: Sort,
+    /// Sidebar sections folded shut, by key (`favorites`, `games`, `archived`, a collection id).
+    pub collapsed: Vec<String>,
     /// Where the library's bytes are. Measured again when the set of game folders changes and
     /// when Disk usage opens; the last result stays while a new one is measured.
     pub disk_usage: Option<Arc<DiskUsage>>,
@@ -56,6 +58,7 @@ impl AppState {
             search: String::new(),
             filters: Filters::default(),
             sort: Sort::default(),
+            collapsed: Vec::new(),
             disk_usage: None,
             disk_key: String::new(),
             measuring: None,
