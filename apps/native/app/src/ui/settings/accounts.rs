@@ -379,6 +379,6 @@ impl Render for AccountRow {
                 (control, Some(hint(error.unwrap_or_else(|| signed_out_hint(store).to_string()))))
             }
         };
-        div().id(("account", store as usize)).child(field("Account", control, hint_element, cx))
+        div().id(("account", store as usize)).child(field(store.label(), control, hint_element, cx))
     }
 }

@@ -1,6 +1,8 @@
-//! UI preferences that are not library data: the sidebar sort and the last Settings page, in
+//! UI preferences that are not library data: the sidebar sort, the last Settings page and the
+//! window's look, in
 //! `<data>/ui.json` (Electron kept them in localStorage). Owner: ui-main.
 
+use crate::theme::Look;
 use aperto_core::model::{Sort, SortOrder};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -10,6 +12,7 @@ pub struct Prefs {
     pub sort: Sort,
     /// The Settings page shown last, by its key (`library`, `runtimes`, …); Settings owns the keys.
     pub settings_page: Option<String>,
+    pub look: Look,
 }
 
 const ORDERS: [(SortOrder, &str); 4] = [
@@ -27,13 +30,23 @@ pub fn load(data_dir: &Path) -> Prefs {
     Prefs {
         sort: order.map_or_else(Sort::default, |order| Sort { order, reversed: value["sortReversed"] == true }),
         settings_page: value["settingsPage"].as_str().map(String::from),
+        look: Look {
+            opacity: value["windowOpacity"].as_f64().map_or(1., |opacity| opacity as f32),
+            blur: value["windowBlur"].as_bool().unwrap_or(true),
+        },
     }
 }
 
 /// Writes the preferences; a failure is only logged (they are conveniences).
 pub fn save(data_dir: &Path, prefs: &Prefs) {
     let order = ORDERS.iter().find(|(order, _)| *order == prefs.sort.order).map_or("name", |(_, key)| key);
-    let value = json!({ "sort": order, "sortReversed": prefs.sort.reversed, "settingsPage": prefs.settings_page });
+    let value = json!({
+        "sort": order,
+        "sortReversed": prefs.sort.reversed,
+        "settingsPage": prefs.settings_page,
+        "windowOpacity": prefs.look.opacity,
+        "windowBlur": prefs.look.blur,
+    });
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     if let Err(error) = aperto_core::store::atomic_write(&data_dir.join("ui.json"), text.as_bytes(), 0o644, None) {
         log::warn!("Could not save ui.json: {error:#}");
@@ -52,12 +65,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_the_sort_and_settings_page_and_falls_back_to_name_a_to_z() {
+    fn keeps_the_sort_settings_page_and_look_and_falls_back_to_defaults() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(load(dir.path()), Prefs::default());
         update(dir.path(), |prefs| prefs.sort = Sort { order: SortOrder::LastPlayed, reversed: true });
         update(dir.path(), |prefs| prefs.settings_page = Some("runtimes".into()));
+        update(dir.path(), |prefs| prefs.look = crate::theme::Look { opacity: 0.6, blur: false });
         let prefs = load(dir.path());
+        assert_eq!(prefs.look, crate::theme::Look { opacity: 0.6, blur: false });
         assert_eq!(prefs.sort, Sort { order: SortOrder::LastPlayed, reversed: true });
         assert_eq!(prefs.settings_page.as_deref(), Some("runtimes"));
         std::fs::write(dir.path().join("ui.json"), "{ broken").unwrap();

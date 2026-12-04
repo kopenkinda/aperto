@@ -552,6 +552,7 @@ hugeicons! {
     HardDrive = "hard-drive",
     Image01 = "image-01",
     Library = "library",
+    PaintBoard = "paint-board",
     Link01 = "link-01",
     LinkSquare02 = "link-square-02",
     Loading03 = "loading-03",

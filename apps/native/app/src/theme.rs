@@ -111,6 +111,83 @@ pub fn init(cx: &mut App) {
     Root::register_plugin(cx, |_, _| Leading);
 }
 
+/// The window's look, after Sonora's: how much of the window stays opaque, and whether macOS
+/// blurs the desktop that shows through. Saved in `ui.json`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub opacity: f32,
+    pub blur: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { opacity: 1., blur: true }
+    }
+}
+
+impl Global for Look {}
+
+/// The lowest opacity offered; below it the window is too faint to work in.
+pub const MIN_OPACITY: f32 = 0.2;
+
+/// What a control painted over the glass (a hover, a selected row, a field) keeps of its fill
+/// at the lowest opacity, so it still reads as a layer.
+const SURFACE_FLOOR: f32 = 0.35;
+/// What the lines between the window's parts keep, so the sheet's edges still show.
+const EDGE_FLOOR: f32 = 0.4;
+
+/// Applies `look` to the theme and to `window`'s background, and remembers it.
+pub fn set_look(look: Look, window: &mut Window, cx: &mut App) {
+    cx.set_global(look);
+    // Reloads the theme's own colors, so thinning never compounds.
+    Theme::change(ThemeMode::Dark, None, cx);
+    let opacity = look.opacity.clamp(MIN_OPACITY, 1.);
+    if opacity < 1. {
+        Theme::update(cx, |theme| {
+            let theme = &mut theme.colors;
+            // The window is one sheet of glass: the kit's root paints the background once under
+            // everything, and the chrome on it (sidebars, the tab bar) becomes the tint that made
+            // it lighter, so it lets the desktop through as much as the page does. Stacking a
+            // thinned copy of each fill would add up to an opaque window. Popovers and dialogs
+            // cover content rather than the desktop, so they stay solid.
+            let glass = theme.background;
+            theme.background = veil(glass, opacity, 0.);
+            theme.sidebar = tint(theme.sidebar, glass);
+            theme.title_bar = tint(theme.title_bar, glass);
+            theme.sidebar_border = veil(theme.sidebar_border, opacity, EDGE_FLOOR);
+            for surface in [
+                &mut theme.sidebar_accent,
+                &mut theme.secondary,
+                &mut theme.secondary_hover,
+                &mut theme.secondary_active,
+                &mut theme.muted,
+                &mut theme.accent,
+                &mut theme.list_hover,
+                &mut theme.list_active,
+            ] {
+                *surface = veil(*surface, opacity, SURFACE_FLOOR);
+            }
+        });
+    }
+    window.set_background_appearance(match (opacity < 1., look.blur) {
+        (false, _) => WindowBackgroundAppearance::Opaque,
+        (true, true) => WindowBackgroundAppearance::Blurred,
+        (true, false) => WindowBackgroundAppearance::Transparent,
+    });
+}
+
+/// White at the strength that turns `base` into `fill` (both opaque grays), to paint over a
+/// see-through `base`.
+fn tint(fill: Hsla, base: Hsla) -> Hsla {
+    let strength = ((fill.l - base.l) / (1. - base.l)).clamp(0., 1.);
+    Hsla { h: 0., s: 0., l: 1., a: strength }
+}
+
+/// `color` for a window that keeps `opacity` of itself, keeping `floor` of it at none.
+fn veil(color: Hsla, opacity: f32, floor: f32) -> Hsla {
+    Hsla { a: color.a * (opacity + (1. - opacity) * floor), ..color }
+}
+
 /// Gives every window, its dialogs and popovers `text-sm`'s line height as a ratio, which children
 /// inherit as Tailwind v4's unitless line heights do. GPUI's own default is 1.618, so 14px text
 /// was 23px tall instead of 20. Text set with [`Type`] gets its exact Tailwind line height.
@@ -153,6 +230,11 @@ pub trait Type: Styled + Sized {
     /// `text-lg`: 18/28.
     fn type_lg(self) -> Self {
         self.text_size(px(18.)).line_height(relative(28. / 18.))
+    }
+
+    /// `text-2xl`: 24/32.
+    fn type_2xl(self) -> Self {
+        self.text_size(px(24.)).line_height(relative(32. / 24.))
     }
 
     /// `text-3xl`: 30/36.

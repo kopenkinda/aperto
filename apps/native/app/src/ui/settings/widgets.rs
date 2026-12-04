@@ -114,35 +114,73 @@ pub fn shown_error(error: &anyhow::Error) -> Option<String> {
     (!aperto_core::error::is_cancelled(error)).then(|| error.to_string())
 }
 
-/// [`common::field`] with a hint that may hold a link or code (`common::field` takes plain text).
+/// A settings group (Sonora's layout): its name in a narrow column, its rows beside it. Groups
+/// are parted by lines on the page, not boxed in cards.
+pub fn group(title: impl Into<SharedString>, rows: Vec<AnyElement>, cx: &App) -> Div {
+    div()
+        .flex()
+        .gap_6()
+        .py_5()
+        .child(
+            div()
+                .w(px(128.))
+                .flex_shrink_0()
+                .pt(px(2.))
+                .type_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.theme().muted_foreground)
+                .child(title.into()),
+        )
+        .child(div().flex_1().min_w_0().flex().flex_col().gap_5().children(rows))
+}
+
+/// A setting whose control is wide (a folder, a list of checkboxes, a script): the label and
+/// the hint, then the control at full width. The hint may hold a link or code.
 pub fn field(
     label: impl Into<SharedString>,
     control: impl IntoElement,
     hint: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
+    div().flex().flex_col().gap_2().child(label_column(label, hint, cx)).child(control).into_any_element()
+}
+
+/// A setting whose control is small (a switch, a picker, a button): the label at the start and
+/// the control at the end of one line, the hint under both, so it keeps the full width.
+pub fn row(
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+    hint: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     div()
-        .px_4()
-        .py_3()
         .flex()
-        .items_start()
-        .gap_4()
+        .flex_col()
+        .gap_1()
         .child(
             div()
-                .w(px(144.))
-                .flex_shrink_0()
-                .h(px(32.))
                 .flex()
                 .items_center()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .child(label.into()),
+                .justify_between()
+                .gap_6()
+                .child(div().font_weight(FontWeight::MEDIUM).child(label.into()))
+                .child(div().flex_none().child(control)),
         )
-        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(control).when_some(hint, |column, hint| {
-            column.child(div().type_xs().text_color(theme.muted_foreground).child(hint))
-        }))
+        .children(hint.map(|hint| hint_text(hint, cx)))
         .into_any_element()
+}
+
+fn label_column(label: impl Into<SharedString>, hint: Option<AnyElement>, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(div().font_weight(FontWeight::MEDIUM).child(label.into()))
+        .children(hint.map(|hint| hint_text(hint, cx)))
+}
+
+fn hint_text(hint: AnyElement, cx: &App) -> Div {
+    div().type_xs().text_color(cx.theme().muted_foreground).child(hint)
 }
 
 /// Plain hint text, recorded for UI tests.

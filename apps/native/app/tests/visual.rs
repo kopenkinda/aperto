@@ -104,6 +104,13 @@ fn capture_every_state() {
         s.wait("disk usage", 20, |s| s.read(|state| state.disk_usage.is_some() && !state.measuring_disk()));
         None
     });
+    shoot("translucent", &|s| {
+        s.with(|window, cx| {
+            aperto_app::theme::set_look(aperto_app::theme::Look { opacity: 0.5, blur: true }, window, cx)
+        });
+        s.select("Lantern Story");
+        None
+    });
     shoot("main-renpy", &|s| {
         s.select("Moonlit Garden");
         None
@@ -156,6 +163,7 @@ fn capture_every_state() {
     });
     for (name, page) in [
         ("settings-library", Page::Library),
+        ("settings-appearance", Page::Appearance),
         ("settings-links", Page::Links),
         ("settings-accounts", Page::Accounts),
         ("settings-apps", Page::Apps),

@@ -531,8 +531,6 @@ impl Render for TagManager {
             .flex()
             .flex_col()
             .gap_2()
-            .px_4()
-            .py_3()
             .children(widgets::error_alert("tags-error", &error, cx))
             .child(
                 Input::new(&self.query)
@@ -544,14 +542,15 @@ impl Render for TagManager {
         div()
             .flex()
             .flex_col()
+            .gap_5()
             .child(field("Find online", find, Some(hint(find_hint)), cx))
-            .child(div().border_t_1().border_color(theme.border).child(field(
+            .child(field(
                 "Blocked",
                 blocked,
                 Some(hint(format!("Removed from every game and never added again, by hand or from {sites}."))),
                 cx,
-            )))
-            .child(div().border_t_1().border_color(theme.border).child(list))
+            ))
+            .child(list)
     }
 }
 

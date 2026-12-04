@@ -6,11 +6,11 @@ mod runtimes;
 pub(crate) mod widgets;
 
 use self::accounts::AccountRow;
-use self::widgets::{TaskState, count, field, hint};
+use self::widgets::{TaskState, count, field, hint, row};
 use super::common::{self, Choice, Groups, Picker};
 use super::tag_manager::TagManager;
 use crate::state::AppState;
-use crate::theme::Type as _;
+use crate::theme::{Look, MIN_OPACITY, Type as _};
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::launch::components::Component;
@@ -19,8 +19,9 @@ use aperto_core::model::{self, HookEvent, Place, PlaceApp, Site, StoreSite};
 use aperto_core::{Aperto, accounts::AccountState, scan, settings};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectEvent};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
@@ -35,6 +36,7 @@ const UPDATES_STALE_MS: i64 = 12 * 3_600_000;
 pub enum Page {
     #[default]
     Library,
+    Appearance,
     Links,
     Accounts,
     Apps,
@@ -43,11 +45,13 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [Page::Library, Page::Links, Page::Accounts, Page::Apps, Page::Runtimes, Page::Hooks];
+    pub const ALL: [Page; 7] =
+        [Page::Library, Page::Appearance, Page::Links, Page::Accounts, Page::Apps, Page::Runtimes, Page::Hooks];
 
     pub fn title(self) -> &'static str {
         match self {
             Page::Library => "Library",
+            Page::Appearance => "Appearance",
             Page::Links => "Links & tags",
             Page::Accounts => "Accounts",
             Page::Apps => "Apps",
@@ -60,6 +64,7 @@ impl Page {
     fn key(self) -> &'static str {
         match self {
             Page::Library => "library",
+            Page::Appearance => "appearance",
             Page::Links => "links",
             Page::Accounts => "accounts",
             Page::Apps => "apps",
@@ -71,6 +76,7 @@ impl Page {
     fn icon(self) -> Hugeicon {
         match self {
             Page::Library => Hugeicon::Library,
+            Page::Appearance => Hugeicon::PaintBoard,
             Page::Links => Hugeicon::Tag01,
             Page::Accounts => Hugeicon::UserCircle,
             Page::Apps => Hugeicon::Computer,
@@ -133,6 +139,10 @@ pub struct Settings {
     terminal: Picker,
     hooks: Vec<Hook>,
     tags: Entity<TagManager>,
+    /// Window opacity in percent.
+    opacity: Entity<SliderState>,
+    /// Not searched yet: the field holds its place in the header.
+    search: Entity<InputState>,
     accounts: Vec<Entity<AccountRow>>,
     /// Held while no control has focus, so Tab still reaches the controls.
     focus: FocusHandle,
@@ -199,6 +209,21 @@ impl Settings {
             .map(|store| cx.new(|cx| AccountRow::new(store, true, window, cx)))
             .collect();
         let tags = cx.new(|cx| TagManager::new(window, cx));
+        let look = cx.try_global::<Look>().copied().unwrap_or_default();
+        let opacity = cx.new(|_| {
+            SliderState::new().min(MIN_OPACITY * 100.).max(100.).step(5.).default_value((look.opacity * 100.).round())
+        });
+        // The window follows the slider while it moves; the choice is saved when it is let go.
+        subscriptions.push(cx.subscribe_in(&opacity, window, |this, _, event: &SliderEvent, window, cx| {
+            let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+            let look = Look { opacity: value.start() / 100., ..cx.try_global::<Look>().copied().unwrap_or_default() };
+            crate::theme::set_look(look, window, cx);
+            if matches!(event, SliderEvent::Release(_)) {
+                this.save_look(look);
+            }
+            cx.notify();
+        }));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let mut this = Self {
             state,
             page,
@@ -215,6 +240,8 @@ impl Settings {
             terminal,
             hooks,
             tags,
+            opacity,
+            search,
             accounts,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -391,6 +418,63 @@ impl Settings {
         .detach();
     }
 
+    fn save_look(&self, look: Look) {
+        if let Some(core) = &self.core {
+            crate::prefs::update(&core.data_dir, |prefs| prefs.look = look);
+        }
+    }
+
+    fn appearance_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let look = cx.try_global::<Look>().copied().unwrap_or_default();
+        let percent = (look.opacity * 100.).round();
+        let opacity = div()
+            .w(px(240.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().flex_1().child(Slider::new(&self.opacity).accessibility_label("Window opacity")))
+            .child(div().w(px(40.)).text_right().font_features(common::tabular()).child(format!("{percent}%")));
+        let blur = common::switch(
+            "window-blur",
+            look.blur,
+            look.opacity >= 1.,
+            cx.theme().background,
+            cx.listener(|this, on: &bool, window, cx| {
+                let look = Look { blur: *on, ..cx.try_global::<Look>().copied().unwrap_or_default() };
+                crate::theme::set_look(look, window, cx);
+                this.save_look(look);
+                cx.notify();
+            }),
+            cx,
+        )
+        .accessibility_label("Blur behind the window");
+        vec![
+            widgets::group(
+                "Window",
+                vec![
+                    row(
+                        "Opacity",
+                        opacity,
+                        Some(hint("Lets the desktop show through Aperto's window. Menus and dialogs stay solid.")),
+                        cx,
+                    ),
+                    row(
+                        "Blur behind the window",
+                        blur,
+                        Some(hint(if look.opacity >= 1. {
+                            "Lower the opacity to see through the window first."
+                        } else {
+                            "Blurs what shows through, so text stays easy to read."
+                        })),
+                        cx,
+                    ),
+                ],
+                cx,
+            )
+            .into_any_element(),
+        ]
+    }
+
     fn library_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let busy = self.task.read(cx).busy;
@@ -458,7 +542,7 @@ impl Settings {
                 .disabled(busy || snapshot.scanning)
                 .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
         );
-        sections.push(common::section(
+        sections.push(widgets::group(
             "Games",
             vec![field(
                 "Games folder",
@@ -484,9 +568,7 @@ impl Settings {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .py(px(6.))
-                    .pr_2()
-                    .pl_4()
+                    .py_1()
                     .child(
                         div()
                             .size_6()
@@ -542,7 +624,7 @@ impl Settings {
                             })),
                     )
             });
-            sections.push(common::section(
+            sections.push(widgets::group(
                 "Removed games",
                 vec![div().id("removed-games").max_h(px(288.)).overflow_y_scroll().children(rows).into_any_element()],
                 cx,
@@ -579,23 +661,18 @@ impl Settings {
                 Some(ago) => format!("Last checked {ago}."),
                 None => "Not checked yet.".into(),
             };
-            let control = div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    Button::new("check-updates")
-                        .outline()
-                        .icon(Hugeicon::Refresh)
-                        .loading(checking)
-                        .label("Check now")
-                        .disabled(checking)
-                        .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
-                )
-                .child(widgets::muted(status, cx));
-            sections.push(common::section(
+            let control = div().flex().items_center().gap_3().child(widgets::muted(status, cx)).child(
+                Button::new("check-updates")
+                    .outline()
+                    .icon(Hugeicon::Refresh)
+                    .loading(checking)
+                    .label("Check now")
+                    .disabled(checking)
+                    .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
+            );
+            sections.push(widgets::group(
                 "Updates",
-                vec![field(
+                vec![row(
                     "F95zone",
                     control,
                     Some(hint(format!(
@@ -631,7 +708,7 @@ impl Settings {
             }))
         });
         let adult = library.adult();
-        let links = common::section(
+        let links = widgets::group(
             "Links",
             vec![
                 field(
@@ -642,9 +719,9 @@ impl Settings {
                     )),
                     cx,
                 ),
-                field(
+                row(
                     "Adult sexual content",
-                    div().mt(px(6.)).flex().child(
+                    div().flex().child(
                         common::switch(
                             "adult-content",
                             adult,
@@ -672,7 +749,7 @@ impl Settings {
             ],
             cx,
         );
-        let tags = common::section("Tags", vec![self.tags.clone().into_any_element()], cx);
+        let tags = widgets::group("Tags", vec![self.tags.clone().into_any_element()], cx);
         vec![links.into_any_element(), tags.into_any_element()]
     }
 
@@ -692,12 +769,8 @@ impl Settings {
             })
             .cloned()
             .collect();
-        rows.into_iter()
-            .map(|row| {
-                let store = row.read(cx).store;
-                common::section(store.label(), vec![row.into_any_element()], cx).into_any_element()
-            })
-            .collect()
+        let rows = rows.into_iter().map(IntoElement::into_any_element).collect();
+        vec![widgets::group("Stores", rows, cx).into_any_element()]
     }
 
     fn apps_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -744,19 +817,23 @@ impl Settings {
         } else {
             "Offered beside the terminal button on game pages and on failed launches. Untick one to hide it."
         };
-        let section = common::section(
-            "Apps",
+        let windows = widgets::group(
+            "Windows",
+            vec![row(
+                "Windows games",
+                picker(&self.place, cx).id("windows-place").w(px(240.)).disabled(missing),
+                Some(windows_hint),
+                cx,
+            )],
+            cx,
+        );
+        let tools = widgets::group(
+            "Tools",
             vec![
-                field(
-                    "Windows games",
-                    picker(&self.place, cx).id("windows-place").disabled(missing),
-                    Some(windows_hint),
-                    cx,
-                ),
                 field("Coding agents", div().children(agents), Some(hint(agents_hint)), cx),
-                field(
+                row(
                     "Terminal",
-                    picker(&self.terminal, cx).id("terminal"),
+                    picker(&self.terminal, cx).id("terminal").w(px(240.)),
                     Some(hint(
                         "Opens a game's folder from its page. Automatic prefers Ghostty, iTerm, or Warp over Terminal.",
                     )),
@@ -765,7 +842,7 @@ impl Settings {
             ],
             cx,
         );
-        vec![section.into_any_element()]
+        vec![windows.into_any_element(), tools.into_any_element()]
     }
 
     fn hooks_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -804,9 +881,9 @@ impl Settings {
         let aperto: Vec<_> = fields.by_ref().take(2).collect();
         let games: Vec<_> = fields.collect();
         vec![
-            alert,
-            common::section("Aperto", aperto, cx).into_any_element(),
-            common::section("Games", games, cx).into_any_element(),
+            div().mb_5().child(alert).into_any_element(),
+            widgets::group("Aperto", aperto, cx).into_any_element(),
+            widgets::group("Games", games, cx).into_any_element(),
         ]
     }
 }
@@ -853,23 +930,35 @@ impl Drop for Settings {
 
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let nav: Vec<AnyElement> = Page::ALL
-            .into_iter()
-            .map(|page| {
-                widgets::nav_item(
-                    ("settings-page", page as usize),
-                    widgets::nav_icon(page.icon(), cx),
-                    page.title(),
-                    None,
-                    page == self.page,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
-                .into_any_element()
-            })
-            .collect();
+        let theme = cx.theme().clone();
+        // Sonora's layout: one centred column, the pages as a row of pills above the title.
+        let pills = div().flex().gap_1().p_1().rounded(px(10.)).border_1().border_color(theme.border).children(
+            Page::ALL.into_iter().map(|page| {
+                let current = page == self.page;
+                div()
+                    .id(("settings-page", page as usize))
+                    .h_7()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .rounded(px(7.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .map(|pill| match current {
+                        true => pill.bg(theme.secondary),
+                        false => pill
+                            .text_color(theme.muted_foreground)
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(theme.foreground)),
+                    })
+                    .child(common::icon(page.icon(), 14.))
+                    .child(page.title())
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
+            }),
+        );
         let body = match self.page {
             Page::Library => self.library_page(cx),
+            Page::Appearance => self.appearance_page(cx),
             Page::Links => self.links_page(cx),
             Page::Accounts => self.accounts_page(cx),
             Page::Apps => self.apps_page(cx),
@@ -877,19 +966,56 @@ impl Render for Settings {
             Page::Hooks => self.hooks_page(cx),
         };
         let error = self.task.read(cx).error.clone();
-        let pane = div().id("settings-pane").flex_1().min_w_0().h_full().overflow_y_scroll().child(
-            div()
-                .max_w(px(720.))
-                .mx_auto()
-                .px_8()
-                .py_6()
-                .flex()
-                .flex_col()
-                .gap_6()
-                .child(div().type_lg().font_weight(FontWeight::SEMIBOLD).child(self.page.title()))
-                .children(widgets::error_alert("settings-error", &error, cx))
-                .children(body),
-        );
-        widgets::nav_shell(nav, pane.into_any_element(), cx).id("settings").track_focus(&self.focus)
+        // The search and the pills stay put while the page scrolls under them.
+        let key = div()
+            .px_1p5()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme.border)
+            .type_xs()
+            .text_color(theme.muted_foreground)
+            .child("/");
+        let header = div()
+            .w_full()
+            .max_w(px(760.))
+            .mx_auto()
+            .px_6()
+            .pt_5()
+            .pb_3()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                Input::new(&self.search)
+                    .id("search-settings")
+                    .prefix(common::icon(Hugeicon::Search01, 16.).text_color(theme.muted_foreground))
+                    .suffix(key),
+            )
+            .child(div().flex().justify_center().child(pills));
+        let column = div()
+            .w_full()
+            .max_w(px(760.))
+            .px_6()
+            .pb_10()
+            .flex()
+            .flex_col()
+            .child(div().mt_4().mb_2().type_2xl().font_weight(FontWeight::SEMIBOLD).child(self.page.title()))
+            .children(widgets::error_alert("settings-error", &error, cx).map(|alert| div().my_3().child(alert)))
+            .children(body.into_iter().enumerate().map(|(index, group)| {
+                div().when(index > 0, |group| group.border_t_1().border_color(theme.border)).child(group)
+            }));
+        div()
+            .id("settings")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_sm()
+            .text_color(theme.foreground)
+            .child(header)
+            .child(
+                // A block, not a flex row: a stretched column would never overflow, so never scroll.
+                div().id("settings-scroll").flex_1().min_h_0().overflow_y_scroll().child(column.mx_auto()),
+            )
     }
 }

@@ -82,9 +82,11 @@ impl MainWindow {
         let state = AppState::global(cx);
         // The saved sort applies from the first frame.
         let data_dir = state.read(cx).core.as_ref().map(|core| core.data_dir.clone());
+        // So does the window's look.
         if let Some(data_dir) = data_dir {
-            let sort = crate::prefs::load(&data_dir).sort;
-            state.update(cx, |state, _| state.sort = sort);
+            let prefs = crate::prefs::load(&data_dir);
+            state.update(cx, |state, _| state.sort = prefs.sort);
+            crate::theme::set_look(prefs.look, window, cx);
         }
         let page = cx.new(|cx| GamePage::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(page.downgrade(), window, cx));
@@ -178,6 +180,8 @@ impl MainWindow {
                 .flex()
                 .items_center()
                 .gap_2()
+                // Centres the label on the traffic lights: the underline takes 2px off the bottom.
+                .pt(px(4.))
                 .border_b_2()
                 .border_color(if current { theme.foreground } else { transparent_black() })
                 .font_weight(FontWeight::MEDIUM)
@@ -401,7 +405,7 @@ fn dismiss(id: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, &mut Ap
 impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (background, foreground) = (theme.background, theme.foreground);
+        let foreground = theme.foreground;
         let toasts = self.render_toasts(cx);
         let content = match self.tab {
             Tab::Library => div()
@@ -426,7 +430,8 @@ impl Render for MainWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(background)
+            // No fill: the kit's root paints the background, once, so a see-through window
+            // stays as clear as its opacity.
             .text_color(foreground)
             .text_sm()
             .child(self.render_tabs(cx))
