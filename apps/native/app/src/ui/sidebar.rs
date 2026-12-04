@@ -117,9 +117,6 @@ pub struct Sidebar {
     /// The sidebar task's state (Electron `useTask`); its error shows as a toast.
     pub busy: bool,
     pub error: Option<String>,
-    /// Bytes the games' folders take, measured again when the set of folders changes.
-    library_size: Option<u64>,
-    size_key: String,
     archive_sizes: HashMap<PathBuf, u64>,
     _subscriptions: Vec<Subscription>,
 }
@@ -159,8 +156,6 @@ impl Sidebar {
             listed: 0,
             busy: false,
             error: None,
-            library_size: None,
-            size_key: String::new(),
             archive_sizes: HashMap::new(),
             _subscriptions,
         };
@@ -185,26 +180,10 @@ impl Sidebar {
         }
         self.rows_key = Some(key);
         let (rows, listed) = rows(state);
-        // Folders that are gone take no space, and there is nothing to measure without any.
-        let missing: std::collections::HashSet<&str> = state.snapshot.missing.iter().map(String::as_str).collect();
-        let mut folders: Vec<&str> = state
-            .snapshot
-            .library
-            .games
-            .iter()
-            .filter(|game| !missing.contains(game.id.as_str()))
-            .map(|game| game.folder.as_str())
-            .collect();
-        folders.sort_unstable();
-        let key = folders.join("\n");
         let archives: Vec<PathBuf> = state.snapshot.archives.iter().map(|entry| entry.path.clone()).collect();
         self.sizes = Rc::new(rows.iter().map(|row| size(px(240.), row.height())).collect());
         self.rows = Rc::new(rows);
         self.listed = listed;
-        if key != self.size_key {
-            self.size_key = key;
-            self.measure_library(cx);
-        }
         self.archive_sizes.retain(|path, _| archives.contains(path));
         for path in archives {
             let size = self.archive_sizes.get(&path).copied();
@@ -214,28 +193,6 @@ impl Sidebar {
             }
         }
         cx.notify();
-    }
-
-    fn measure_library(&mut self, cx: &mut Context<Self>) {
-        if self.size_key.is_empty() {
-            self.library_size = None;
-            return;
-        }
-        let key = self.size_key.clone();
-        let task = self
-            .state
-            .update(cx, |state, cx| state.command(cx, |core| aperto_core::launch::components::library_size(core)));
-        cx.spawn(async move |this, cx| {
-            let size = task.await.ok();
-            this.update(cx, |this, cx| {
-                if this.size_key == key {
-                    this.library_size = size;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Runs a sidebar task (one error string, cleared when the next starts); `done` gets the value.
@@ -591,7 +548,11 @@ impl Sidebar {
             Some((checked, total)) => {
                 Some((format!("Checking updates {} of {total}", (checked + 1).min(total)).into(), false))
             }
-            None => self.library_size.filter(|_| count > 0).map(|bytes| (model::format_size(bytes).into(), true)),
+            None => state
+                .disk_usage
+                .as_ref()
+                .filter(|_| count > 0)
+                .map(|usage| (model::format_size(usage.games_total()).into(), true)),
         };
         let scanning = snapshot.scanning;
         let has_folder = snapshot.library.games_folder.is_some();
@@ -652,10 +613,6 @@ impl Sidebar {
                         footer_button("add-games", Hugeicon::PlusSign, "Add games")
                             .disabled(self.busy)
                             .on_click(|_, window, cx| super::add_games::open(None, window, cx)),
-                    )
-                    .child(
-                        footer_button("settings", Hugeicon::Settings02, "Settings")
-                            .on_click(|_, _, cx| crate::window::open_settings(None, cx)),
                     ),
             )
             .into_any_element()
@@ -685,7 +642,7 @@ impl Render for Sidebar {
             .bg(sidebar)
             .border_r_1()
             .border_color(border)
-            .child(common::drag_strip("sidebar-drag", px(48.)))
+            .child(div().h_3().flex_shrink_0())
             .child(toolbar)
             .child(
                 div()
@@ -776,7 +733,7 @@ fn rows(state: &AppState) -> (Vec<Row>, usize) {
 }
 
 /// The 24px list icon: the artwork cropped, else the name's first letter.
-fn row_tile(game: &model::Game, data_dir: Option<&Path>, cx: &App) -> Div {
+pub(crate) fn row_tile(game: &model::Game, data_dir: Option<&Path>, cx: &App) -> Div {
     let theme = cx.theme();
     let tile = div()
         .size_6()

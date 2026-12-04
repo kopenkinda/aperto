@@ -21,7 +21,7 @@
 
 use aperto_app::state::AppState;
 use aperto_app::ui::game_page::DeleteMode;
-use aperto_app::ui::main_window::MainWindow;
+use aperto_app::ui::main_window::{MainWindow, Tab};
 use aperto_app::ui::settings::Page;
 use aperto_app::window::{self, Windows};
 use aperto_core::accounts::AccountState;
@@ -96,6 +96,12 @@ fn capture_every_state() {
             let at = window.find("play").bounds().center();
             scroll(window, at, px(-5000.), cx);
         });
+        None
+    });
+    shoot("disk-usage", &|s| {
+        let main = s.main.clone();
+        s.with(|window, cx| main.update(cx, |main, cx| main.show_tab(Tab::DiskUsage, window, cx)));
+        s.wait("disk usage", 20, |s| s.read(|state| state.disk_usage.is_some() && !state.measuring_disk()));
         None
     });
     shoot("main-renpy", &|s| {
@@ -422,9 +428,8 @@ impl Session {
         row
     }
 
-    /// Settings over the main window, from its footer button, on `page`.
+    /// The Settings tab on `page`.
     fn settings(&mut self, page: Page) {
-        self.with(|window, cx| window.click("settings", cx));
         self.cx.update(|cx| window::open_settings(Some(page), cx));
         self.animate();
     }

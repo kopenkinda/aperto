@@ -35,10 +35,15 @@ pub fn open_main(cx: &mut App) {
     }
 }
 
-/// Opens Settings as a dialog over the main window (Owner decision), on `page` if given, else on
-/// the last page shown. When Settings is already open it only switches the page.
+/// Shows the main window's Settings tab on `page` if given, else on the last page shown. When
+/// Settings is already shown it only switches the page.
 pub fn open_settings(page: Option<settings::Page>, cx: &mut App) {
-    with_main_window(cx, move |window, cx| settings::open(page, window, cx));
+    with_main_window(cx, move |window, cx| {
+        let main = window.root::<gpui_kit::base::Root>().flatten().map(|root| root.read(cx).view().clone());
+        if let Some(Ok(main)) = main.map(|view| view.downcast::<MainWindow>()) {
+            main.update(cx, |main, cx| main.show_settings(page, window, cx));
+        }
+    });
 }
 
 /// Runs `f` in the main window (opening it if needed), after the current dispatch.

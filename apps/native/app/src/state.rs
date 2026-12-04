@@ -2,6 +2,7 @@
 //! context, the latest snapshot, and the UI state shared by the sidebar and the game page.
 //! Shared shape; only the integrator changes it. Views call core through [`AppState::command`].
 
+use aperto_core::launch::components::{self, DiskUsage};
 use aperto_core::model::{self, Filters, Game, Sort};
 use aperto_core::{Aperto, Event, Snapshot};
 use futures::StreamExt as _;
@@ -21,6 +22,11 @@ pub struct AppState {
     pub search: String,
     pub filters: Filters,
     pub sort: Sort,
+    /// Where the library's bytes are. Measured again when the set of game folders changes and
+    /// when Disk usage opens; the last result stays while a new one is measured.
+    pub disk_usage: Option<Arc<DiskUsage>>,
+    disk_key: String,
+    measuring: Option<Task<()>>,
     refreshing: Option<Task<()>>,
     refresh_again: bool,
 }
@@ -50,6 +56,9 @@ impl AppState {
             search: String::new(),
             filters: Filters::default(),
             sort: Sort::default(),
+            disk_usage: None,
+            disk_key: String::new(),
+            measuring: None,
             refreshing: None,
             refresh_again: false,
         });
@@ -97,6 +106,7 @@ impl AppState {
                 if snapshot.revision >= this.snapshot.revision {
                     this.snapshot = snapshot;
                     this.loaded = true;
+                    this.games_changed(cx);
                     cx.notify();
                 }
                 if std::mem::take(&mut this.refresh_again) {
@@ -125,6 +135,47 @@ impl AppState {
             this.update(cx, |this, cx| this.refresh(cx)).ok();
             result
         })
+    }
+
+    /// Measures again when a game folder was added, removed or found again (missing folders take
+    /// no space).
+    fn games_changed(&mut self, cx: &mut Context<Self>) {
+        let snapshot = &self.snapshot;
+        let mut folders: Vec<&str> = snapshot
+            .library
+            .games
+            .iter()
+            .filter(|game| !snapshot.is_missing(&game.id))
+            .map(|game| game.folder.as_str())
+            .collect();
+        folders.sort_unstable();
+        let key = folders.join("\n");
+        if key != self.disk_key {
+            self.disk_key = key;
+            self.measure_disk(cx);
+        }
+    }
+
+    pub fn measure_disk(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.core.clone() else { return };
+        let job = cx.background_spawn(async move { components::disk_usage(&core) });
+        self.measuring = Some(cx.spawn(async move |this, cx| {
+            let usage = job.await;
+            this.update(cx, |this, cx| {
+                this.measuring = None;
+                match usage {
+                    Ok(usage) => this.disk_usage = Some(Arc::new(usage)),
+                    Err(error) => log::warn!("Could not measure disk usage: {error:#}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    pub fn measuring_disk(&self) -> bool {
+        self.measuring.is_some()
     }
 
     /// The main window became active (throttled scan in core).

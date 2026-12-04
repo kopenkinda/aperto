@@ -548,6 +548,7 @@ hugeicons! {
     FilterHorizontal = "filter-horizontal",
     FolderAdd = "folder-add",
     FolderOpen = "folder-open",
+    HardDrive = "hard-drive",
     Image01 = "image-01",
     Library = "library",
     Link01 = "link-01",

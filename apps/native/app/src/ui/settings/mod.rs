@@ -1,4 +1,4 @@
-//! Settings: a dialog over the main window with six pages, Library, Links & tags, Accounts,
+//! Settings: the main window's Settings tab, with six pages, Library, Links & tags, Accounts,
 //! Apps, Runtimes, Hooks (spec: ui-settings.md §1-3; Owner decisions). Owner: ui-settings.
 
 pub mod accounts;
@@ -21,7 +21,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectEvent};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -80,25 +80,9 @@ impl Page {
     }
 }
 
-/// The open dialog, if any.
-#[derive(Default)]
-struct Memory {
-    open: Option<WeakEntity<Settings>>,
-}
-impl Global for Memory {}
-
-/// Opens Settings over `window` (the main window) on `page`, else on the last page shown. When
-/// it is already open, only switches the page; over another dialog (Add games, a game's links)
-/// it does not open, since it would stack on top of it.
-pub fn open(page: Option<Page>, window: &mut Window, cx: &mut App) {
-    if window.has_active_dialog(cx) {
-        // A Settings entity outlives its dialog's exit transition, so only an open dialog counts.
-        let open = cx.default_global::<Memory>().open.as_ref().and_then(WeakEntity::upgrade);
-        if let (Some(settings), Some(page)) = (open, page) {
-            settings.update(cx, |settings, cx| settings.set_page(page, cx));
-        }
-        return;
-    }
+/// Settings for the Settings tab on `page`, else on the last page shown, with focus on Settings
+/// itself rather than its first control (which would show its focus ring).
+pub fn open(page: Option<Page>, window: &mut Window, cx: &mut App) -> Entity<Settings> {
     let core = AppState::global(cx).read(cx).core.clone();
     let page = match (page, &core) {
         // A page asked for (Runtimes from a game page) is the last page used too.
@@ -113,14 +97,8 @@ pub fn open(page: Option<Page>, window: &mut Window, cx: &mut App) {
         }
     };
     let settings = cx.new(|cx| Settings::new(page, window, cx));
-    cx.default_global::<Memory>().open = Some(settings.downgrade());
-    let focus = settings.read(cx).focus.clone();
-    window.open_dialog(cx, move |dialog, window, cx| {
-        widgets::shell_dialog(dialog, window, cx).close_button(false).child(settings.clone())
-    });
-    // Settings itself takes focus, as Electron's dialog does, rather than its first control,
-    // which would show its focus ring (the Scan now button on Library).
-    focus.focus(window, cx);
+    settings.read(cx).focus.clone().focus(window, cx);
+    settings
 }
 
 /// One hook's textarea; `text` mirrors it so closing Settings can save without an App.
@@ -156,7 +134,7 @@ pub struct Settings {
     hooks: Vec<Hook>,
     tags: Entity<TagManager>,
     accounts: Vec<Entity<AccountRow>>,
-    /// Held while no control has focus, so Escape and Tab still reach the dialog.
+    /// Held while no control has focus, so Tab still reaches the controls.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -875,7 +853,7 @@ impl Drop for Settings {
 
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let nav = Page::ALL
+        let nav: Vec<AnyElement> = Page::ALL
             .into_iter()
             .map(|page| {
                 widgets::nav_item(
@@ -899,32 +877,42 @@ impl Render for Settings {
             Page::Hooks => self.hooks_page(cx),
         };
         let error = self.task.read(cx).error.clone();
-        let pane = div()
-            .id("settings-pane")
-            .flex_1()
-            .min_w_0()
+        let theme = cx.theme();
+        // The page nav takes the Library sidebar's place, so switching tabs keeps the layout.
+        let nav = div()
+            .w(px(256.))
             .h_full()
-            .overflow_y_scroll()
-            .p_6()
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_6()
-            .child(div().type_lg().font_weight(FontWeight::SEMIBOLD).child(self.page.title()))
-            .children(widgets::error_alert("settings-error", &error, cx))
-            .children(body);
-        // Electron's dialog close button (`icon-sm` ghost at top-2 right-2); the kit's is smaller.
-        let close = Button::new("close-settings")
-            .ghost()
-            .small()
-            .icon(Hugeicon::Cancel01)
-            .accessibility_label("Close")
-            .absolute()
-            .top_2()
-            .right_2()
-            .on_click(|_, window, cx| window.close_dialog(cx));
-        widgets::nav_shell("Settings", nav, pane.into_any_element(), cx)
+            .gap(px(2.))
+            .p_2()
+            .pt_3()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .children(nav);
+        let pane = div().id("settings-pane").flex_1().min_w_0().h_full().overflow_y_scroll().child(
+            div()
+                .max_w(px(720.))
+                .mx_auto()
+                .px_8()
+                .py_6()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .child(div().type_lg().font_weight(FontWeight::SEMIBOLD).child(self.page.title()))
+                .children(widgets::error_alert("settings-error", &error, cx))
+                .children(body),
+        );
+        div()
             .id("settings")
             .track_focus(&self.focus)
-            .child(close)
+            .size_full()
+            .flex()
+            .text_sm()
+            .text_color(theme.foreground)
+            .child(nav)
+            .child(pane)
     }
 }

@@ -1,4 +1,4 @@
-//! Downloads Aperto keeps besides NW.js runtimes, and the library's disk use (spec: launch.md
+//! Downloads Aperto keeps besides NW.js runtimes, and where the library's bytes are on disk (spec: launch.md
 //! §12). Owner: launch.
 //!
 //! Each download is fetched again the next time it is needed, so all can be removed.
@@ -6,6 +6,7 @@
 use crate::Aperto;
 use crate::error::{Result, bail};
 use crate::model::Kind;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// What a component is needed by.
@@ -128,32 +129,100 @@ fn remove(data_dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Bytes the games' folders take (`du -sk`), which is far faster than walking them here.
-/// Folders inside another listed folder are counted once, and missing ones are skipped.
-pub fn library_size(core: &Aperto) -> Result<u64> {
-    let folders: Vec<String> =
-        core.store.read(|library| library.games.iter().map(|game| game.folder.clone()).collect());
-    let mut distinct: Vec<&String> = Vec::new();
-    for folder in &folders {
-        let nested = folders.iter().any(|other| other != folder && folder.starts_with(&format!("{other}/")));
-        if !nested && !distinct.contains(&folder) {
-            distinct.push(folder);
-        }
+/// Where the library's bytes are: each game's folder, and per disk the games beside Aperto's
+/// own data, everything else and the free space.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiskUsage {
+    /// Game id and the bytes its folder takes, largest first. Missing folders are left out.
+    pub games: Vec<(String, u64)>,
+    /// Disks holding games or Aperto's data, the one with the most game bytes first.
+    pub disks: Vec<Disk>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Disk {
+    /// "This Mac" for the startup disk, else the volume's name in `/Volumes`.
+    pub name: String,
+    pub capacity: u64,
+    /// Space available to the user.
+    pub free: u64,
+    /// The games' folders on this disk. A folder inside another game's folder counts once.
+    pub games: u64,
+    /// Aperto's data folder (runtimes, downloads, artwork) when it is on this disk.
+    pub aperto: u64,
+}
+
+impl DiskUsage {
+    /// Bytes all the games take, each counted once.
+    pub fn games_total(&self) -> u64 {
+        self.disks.iter().map(|disk| disk.games).sum()
     }
-    if distinct.is_empty() {
-        return Ok(0);
-    }
+}
+
+/// Measures with `du -sk`, which is far faster than walking the folders here.
+pub fn disk_usage(core: &Aperto) -> Result<DiskUsage> {
+    let folders: Vec<(String, String)> =
+        core.store.read(|library| library.games.iter().map(|game| (game.id.clone(), game.folder.clone())).collect());
+    measure(&folders, &core.data_dir.to_string_lossy())
+}
+
+fn measure(folders: &[(String, String)], data_dir: &str) -> Result<DiskUsage> {
+    let mut paths: Vec<&str> = folders.iter().map(|(_, folder)| folder.as_str()).chain([data_dir]).collect();
+    paths.sort_unstable();
+    paths.dedup();
     // `du` exits with an error for an unreadable or missing folder but still lists the rest.
     let output = std::process::Command::new("/usr/bin/du")
         .arg("-sk")
         .arg("--")
-        .args(&distinct)
+        .args(&paths)
         .stderr(std::process::Stdio::null())
         .output()?;
-    Ok(String::from_utf8_lossy(&output.stdout)
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let sizes: HashMap<&str, u64> = stdout
         .lines()
-        .map(|line| line.split_whitespace().next().and_then(|kib| kib.parse::<u64>().ok()).unwrap_or(0) * 1024)
-        .sum())
+        .filter_map(|line| {
+            let (kib, path) = line.split_once('\t')?;
+            Some((path, kib.parse::<u64>().ok()? * 1024))
+        })
+        .collect();
+    let mut games: Vec<(String, u64)> =
+        folders.iter().filter_map(|(id, folder)| Some((id.clone(), *sizes.get(folder.as_str())?))).collect();
+    games.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    let mut disks: Vec<(String, Disk)> = Vec::new();
+    for (&path, &bytes) in &sizes {
+        // A folder inside another measured one is already in that one's bytes.
+        let nested = sizes.keys().any(|outer| path.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/')));
+        let Some((mount, disk)) = volume(path).filter(|_| !nested) else { continue };
+        let index = disks.iter().position(|(seen, _)| *seen == mount).unwrap_or_else(|| {
+            disks.push((mount, disk));
+            disks.len() - 1
+        });
+        let disk = &mut disks[index].1;
+        if path == data_dir {
+            disk.aperto = bytes;
+        } else {
+            disk.games += bytes;
+        }
+    }
+    let mut disks: Vec<Disk> = disks.into_iter().map(|(_, disk)| disk).collect();
+    disks.sort_by_key(|disk| std::cmp::Reverse(disk.games));
+    Ok(DiskUsage { games, disks })
+}
+
+/// The mount point and an empty [`Disk`] for the volume holding `path`.
+fn volume(path: &str) -> Option<(String, Disk)> {
+    let path = std::ffi::CString::new(path).ok()?;
+    // SAFETY: `statfs` fills the zeroed struct for a valid C string and returns 0 on success.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    // SAFETY: `f_mntonname` is a NUL-terminated string filled by `statfs`.
+    let mount = unsafe { std::ffi::CStr::from_ptr(stat.f_mntonname.as_ptr()) }.to_string_lossy().into_owned();
+    let block = u64::from(stat.f_bsize);
+    let name = mount.strip_prefix("/Volumes/").unwrap_or("This Mac").to_string();
+    let disk = Disk { name, capacity: stat.f_blocks * block, free: stat.f_bavail * block, ..Disk::default() };
+    Some((mount, disk))
 }
 
 #[cfg(test)]
@@ -199,5 +268,27 @@ mod tests {
             "That download is no longer there."
         );
         assert!(dir.path().join("runtimes/0.117.0").exists());
+    }
+
+    #[test]
+    fn counts_nested_game_folders_once_and_keeps_aperto_data_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        for (name, bytes) in [("games/outer/big", 400_000), ("games/outer/inner/small", 100_000), ("data/x", 50_000)] {
+            let file = dir.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, vec![1u8; bytes]).unwrap();
+        }
+        let folders = [
+            ("inner".to_string(), format!("{root}/games/outer/inner")),
+            ("outer".to_string(), format!("{root}/games/outer")),
+            ("gone".to_string(), format!("{root}/games/gone")),
+        ];
+        let usage = measure(&folders, &format!("{root}/data")).unwrap();
+        let ids: Vec<&str> = usage.games.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["outer", "inner"]);
+        assert_eq!(usage.disks.len(), 1);
+        assert_eq!(usage.games_total(), usage.games[0].1);
+        assert!(usage.disks[0].aperto >= 50_000 && usage.disks[0].aperto < 400_000);
     }
 }

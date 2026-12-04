@@ -2,6 +2,7 @@
 
 pub mod add_games;
 pub mod common;
+pub mod disk_usage;
 pub mod downloads;
 pub mod f95_link;
 pub mod game_page;
