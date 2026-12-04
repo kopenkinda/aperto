@@ -380,7 +380,7 @@ impl GamePage {
         });
     }
 
-    /// "Update": downloads the itch.io build (progress shows in the downloads popover), then says
+    /// "Update": downloads the itch.io build (progress shows in the status bar), then says
     /// where the old copy is, with Show in Finder and Move to the Trash.
     fn update_from_itch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.game_id.clone() else { return };

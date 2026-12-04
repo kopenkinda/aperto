@@ -106,11 +106,40 @@ fn capture_every_state() {
     });
     shoot("translucent", &|s| {
         s.with(|window, cx| {
-            aperto_app::theme::set_look(aperto_app::theme::Look { opacity: 0.5, blur: true }, window, cx)
+            aperto_app::theme::set_look(aperto_app::theme::Look { opacity: 0.5, ..Default::default() }, window, cx)
         });
         s.select("Lantern Story");
         None
     });
+    for (name, open) in [("status-bar", false), ("downloads", true)] {
+        shoot(name, &|s| {
+            s.command(|core| {
+                use aperto_core::stores::downloads::StoreDownload;
+                let download = |game_id: &str, title: &str, detail: &str, progress| StoreDownload {
+                    site: aperto_core::model::StoreSite::Itch,
+                    game_id: game_id.into(),
+                    title: title.into(),
+                    detail: detail.into(),
+                    progress,
+                };
+                let mut list = core.downloads.list.lock().unwrap();
+                list.push((
+                    download("1", "Lantern Story", "Downloading · 412 MB of 1.2 GB", Some(0.34)),
+                    Default::default(),
+                ));
+                list.push((download("2", "Moonlit Garden", "Waiting…", None), Default::default()));
+                drop(list);
+                core.changed();
+                Ok(())
+            });
+            s.select("Lantern Story");
+            if open {
+                let main = s.main.clone();
+                s.with(|window, cx| main.update(cx, |main, cx| main.show_tab(Tab::Downloads, window, cx)));
+            }
+            None
+        });
+    }
     shoot("main-renpy", &|s| {
         s.select("Moonlit Garden");
         None

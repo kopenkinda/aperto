@@ -139,14 +139,14 @@ pub fn thread_from_link(text: &str) -> Option<String> {
 pub fn versions(
     core: &Aperto,
     ids: &[String],
-    progress: &mut dyn FnMut(usize),
+    progress: &mut dyn FnMut(usize, Option<&str>),
 ) -> (HashMap<String, String>, Result<()>) {
     let mut seen = HashSet::new();
     let ids: Vec<&str> = ids.iter().map(String::as_str).filter(|id| is_thread_id(id) && seen.insert(*id)).collect();
     let mut found = HashMap::new();
     if signed_in_api(core).is_some() {
         for (index, id) in ids.iter().enumerate() {
-            progress(index);
+            progress(index, Some(id));
             match game(core, id) {
                 Ok(details) => found.extend(details.and_then(|details| Some((id.to_string(), details.version?)))),
                 Err(error) => return (found, Err(error)),
@@ -154,7 +154,7 @@ pub fn versions(
         }
     } else {
         for (index, batch) in ids.chunks(100).enumerate() {
-            progress(index * 100);
+            progress(index * 100, None);
             match checker(batch) {
                 Ok(versions) => found.extend(versions),
                 Err(error) => return (found, Err(error)),

@@ -111,17 +111,19 @@ pub fn init(cx: &mut App) {
     Root::register_plugin(cx, |_, _| Leading);
 }
 
-/// The window's look, after Sonora's: how much of the window stays opaque, and whether macOS
-/// blurs the desktop that shows through. Saved in `ui.json`.
+/// The window's look, after Sonora's: how much of the window stays opaque, whether macOS
+/// blurs the desktop that shows through, and whether the status bar stays when nothing runs.
+/// Saved in `ui.json`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub opacity: f32,
     pub blur: bool,
+    pub status_bar: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { opacity: 1., blur: true }
+        Self { opacity: 1., blur: true, status_bar: false }
     }
 }
 

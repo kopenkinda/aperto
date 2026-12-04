@@ -91,6 +91,13 @@ pub fn is_first_volume(file_name: &str) -> bool {
     }
 }
 
+/// An unarchive in progress, keyed by the archive's canonical path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unarchiving {
+    pub path: PathBuf,
+    pub progress: Progress,
+}
+
 /// 7zz needs a password the caller did not give, or the one given was wrong. The UI asks for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasswordNeeded;
@@ -105,19 +112,28 @@ impl std::error::Error for PasswordNeeded {}
 
 /// Extracts `archive` beside it and rescans; returns the new folder. Fails with
 /// [`PasswordNeeded`] when a password is needed or wrong; cancel leaves nothing behind.
-pub fn unarchive(
-    core: &Aperto,
-    archive: &Path,
-    password: Option<&str>,
-    cancel: &Cancel,
-    on_progress: OnProgress,
-) -> Result<PathBuf> {
+/// Progress shows in [`super::Scans::unarchiving`].
+pub fn unarchive(core: &Aperto, archive: &Path, password: Option<&str>, cancel: &Cancel) -> Result<PathBuf> {
     let binary = press_binary().ok_or_else(|| anyhow!("Install Press to unarchive games."))?;
     let archive = fs::canonicalize(archive).context("This archive is no longer there.")?;
     let _lock = core.lock(&format!("archive:{}", archive.display()))?;
-    core.scans.unarchiving.lock().unwrap().push((archive.clone(), cancel.clone()));
-    let result = unarchive_locked(core, &binary, &archive, password, cancel, on_progress);
-    core.scans.unarchiving.lock().unwrap().retain(|(path, _)| *path != archive);
+    let job = Unarchiving { path: archive.clone(), progress: Progress::step("Starting…") };
+    core.scans.unarchiving.lock().unwrap().push((job, cancel.clone()));
+    core.changed();
+    // 7zz repeats each percentage many times; only a change re-reads the snapshot.
+    let report = |progress: Progress| {
+        let mut list = core.scans.unarchiving.lock().unwrap();
+        if let Some((job, _)) = list.iter_mut().find(|(job, _)| job.path == archive)
+            && job.progress != progress
+        {
+            job.progress = progress;
+            drop(list);
+            core.changed();
+        }
+    };
+    let result = unarchive_locked(core, &binary, &archive, password, cancel, &report);
+    core.scans.unarchiving.lock().unwrap().retain(|(job, _)| job.path != archive);
+    core.changed();
     result
 }
 

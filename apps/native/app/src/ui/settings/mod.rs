@@ -448,6 +448,20 @@ impl Settings {
             cx,
         )
         .accessibility_label("Blur behind the window");
+        let status_bar = common::switch(
+            "always-status-bar",
+            look.status_bar,
+            false,
+            cx.theme().background,
+            cx.listener(|this, on: &bool, window, cx| {
+                let look = Look { status_bar: *on, ..cx.try_global::<Look>().copied().unwrap_or_default() };
+                crate::theme::set_look(look, window, cx);
+                this.save_look(look);
+                cx.notify();
+            }),
+            cx,
+        )
+        .accessibility_label("Always show the status bar");
         vec![
             widgets::group(
                 "Window",
@@ -469,6 +483,17 @@ impl Settings {
                         cx,
                     ),
                 ],
+                cx,
+            )
+            .into_any_element(),
+            widgets::group(
+                "Status bar",
+                vec![row(
+                    "Always show the status bar",
+                    status_bar,
+                    Some(hint("Otherwise it shows only while a download, unarchive or scan runs.")),
+                    cx,
+                )],
                 cx,
             )
             .into_any_element(),
@@ -643,8 +668,8 @@ impl Settings {
                 .and_then(model::parse_iso)
                 .is_none_or(|at| model::now_ms() - at >= UPDATES_STALE_MS);
             let failed = self.check_failed.as_ref() == Some(&library.updates_checked_at);
-            let status = if let Some((checked, total)) = snapshot.checking_updates {
-                format!("Checking {} of {total}…", checked + 1)
+            let status = if let Some(progress) = &snapshot.checking_updates {
+                format!("Checking {} of {}…", progress.checked + 1, progress.total)
             } else if linked == 0 {
                 "No game has been found on F95zone yet.".into()
             } else if outdated > 0 {

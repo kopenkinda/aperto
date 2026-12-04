@@ -7,7 +7,7 @@ use crate::launch::nwjs::RuntimeDownload;
 use crate::launch::terminals::{self, Terminal};
 use crate::model::{Agent, Game, Library, StoreSite};
 use crate::scan::ScanReport;
-use crate::scan::archives::ArchivedEntry;
+use crate::scan::archives::{ArchivedEntry, Unarchiving};
 use crate::stores::downloads::StoreDownload;
 use crate::windows::{crossover, sikarugir};
 use std::path::Path;
@@ -30,7 +30,7 @@ pub struct Snapshot {
     pub scanning: bool,
     pub last_scan: Option<ScanReport>,
     /// `(checked, total)` while an F95zone update check runs.
-    pub checking_updates: Option<(usize, usize)>,
+    pub checking_updates: Option<crate::meta::updates::CheckProgress>,
     /// CrossOver bottles; `None` when CrossOver is not installed.
     pub bottles: Option<Vec<String>>,
     pub wrappers: Vec<String>,
@@ -41,6 +41,7 @@ pub struct Snapshot {
     pub accounts: Vec<(StoreSite, AccountState)>,
     /// Archives at the top of the games folder that can be unarchived (only with Press).
     pub archives: Vec<ArchivedEntry>,
+    pub unarchiving: Vec<Unarchiving>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +120,7 @@ pub(crate) fn snapshot(core: &Aperto) -> Snapshot {
         terminals: terminals::installed(),
         accounts: core.accounts.all(),
         archives: core.scans.archives(),
+        unarchiving: core.scans.unarchiving(),
         library,
     }
 }

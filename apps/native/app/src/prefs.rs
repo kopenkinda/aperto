@@ -33,6 +33,7 @@ pub fn load(data_dir: &Path) -> Prefs {
         look: Look {
             opacity: value["windowOpacity"].as_f64().map_or(1., |opacity| opacity as f32),
             blur: value["windowBlur"].as_bool().unwrap_or(true),
+            status_bar: value["alwaysShowStatusBar"] == true,
         },
     }
 }
@@ -46,6 +47,7 @@ pub fn save(data_dir: &Path, prefs: &Prefs) {
         "settingsPage": prefs.settings_page,
         "windowOpacity": prefs.look.opacity,
         "windowBlur": prefs.look.blur,
+        "alwaysShowStatusBar": prefs.look.status_bar,
     });
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     if let Err(error) = aperto_core::store::atomic_write(&data_dir.join("ui.json"), text.as_bytes(), 0o644, None) {
@@ -70,9 +72,9 @@ mod tests {
         assert_eq!(load(dir.path()), Prefs::default());
         update(dir.path(), |prefs| prefs.sort = Sort { order: SortOrder::LastPlayed, reversed: true });
         update(dir.path(), |prefs| prefs.settings_page = Some("runtimes".into()));
-        update(dir.path(), |prefs| prefs.look = crate::theme::Look { opacity: 0.6, blur: false });
+        update(dir.path(), |prefs| prefs.look = crate::theme::Look { opacity: 0.6, blur: false, status_bar: true });
         let prefs = load(dir.path());
-        assert_eq!(prefs.look, crate::theme::Look { opacity: 0.6, blur: false });
+        assert_eq!(prefs.look, crate::theme::Look { opacity: 0.6, blur: false, status_bar: true });
         assert_eq!(prefs.sort, Sort { order: SortOrder::LastPlayed, reversed: true });
         assert_eq!(prefs.settings_page.as_deref(), Some("runtimes"));
         std::fs::write(dir.path().join("ui.json"), "{ broken").unwrap();

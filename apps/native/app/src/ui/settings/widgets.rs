@@ -1,4 +1,4 @@
-//! Pieces shared by Settings, Discover, the tag manager, the downloads popover and the link
+//! Pieces shared by Settings, Discover, the tag manager and the link
 //! dialog: the task pattern (Electron `useTask`), field rows with rich hints, alerts, store and
 //! agent logos, remote images, and copy helpers.
 

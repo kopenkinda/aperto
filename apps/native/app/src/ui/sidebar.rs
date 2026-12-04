@@ -1,11 +1,11 @@
-//! Sidebar: search, tag filter, sort and filter, the game list, footer (spec: ui-main.md §3).
+//! Sidebar: search, tag filter, sort and filter, and the game list (spec: ui-main.md §3).
 //! Owner: ui-main.
 //!
 //! Archived entries (Press) sit in their own group after the games. Selecting one stores
 //! `archive:<path>` in `AppState::selected`, so a game and an archive are never both selected.
 
+use super::common;
 use super::game_page::{DeleteMode, GamePage, playable};
-use super::{common, downloads};
 use crate::state::AppState;
 use crate::theme::{Type as _, palette, tokens};
 use crate::ui::common::Button;
@@ -15,7 +15,6 @@ use aperto_core::model::{self, Filters, Kind, Sort, SortOrder, Status};
 use aperto_core::scan::archives::ArchivedEntry;
 use aperto_core::{Aperto, Snapshot};
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -537,81 +536,6 @@ impl Sidebar {
             )
             .when(count > 0, |this| this.child(common::badge(count, cx)))
     }
-
-    fn render_footer(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let state = self.state.read(cx);
-        let snapshot = &state.snapshot;
-        let count = snapshot.library.games.len();
-        let second: Option<(SharedString, bool)> = match snapshot.checking_updates {
-            // Never "N+1 of N" when a snapshot arrives with every game checked.
-            Some((checked, total)) => {
-                Some((format!("Checking updates {} of {total}", (checked + 1).min(total)).into(), false))
-            }
-            None => state
-                .disk_usage
-                .as_ref()
-                .filter(|_| count > 0)
-                .map(|usage| (model::format_size(usage.games_total()).into(), true)),
-        };
-        let scanning = snapshot.scanning;
-        let has_folder = snapshot.library.games_folder.is_some();
-        let downloads = downloads::downloads_button(&self.state, cx);
-        div()
-            .border_t_1()
-            .border_color(theme.sidebar_border)
-            .p_2()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .type_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(common::aperto_mark(16.).text_color(theme.muted_foreground))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(format!("{count} {}", if count == 1 { "game" } else { "games" }))
-                            .when_some(second, |this, (text, size)| {
-                                this.child(
-                                    div()
-                                        .id("footer-detail")
-                                        .text_size(px(10.))
-                                        .line_height(relative(1.25))
-                                        .text_color(theme.muted_foreground.opacity(0.7))
-                                        .font_features(common::tabular())
-                                        .child(text)
-                                        .when(size, |this| {
-                                            this.tooltip(|window, cx| {
-                                                Tooltip::new("Space the games' folders take on disk").build(window, cx)
-                                            })
-                                        }),
-                                )
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .ml_auto()
-                    .flex()
-                    .when(has_folder, |this| {
-                        this.child(
-                            footer_button("scan", Hugeicon::Refresh, "Scan games folder")
-                                .loading(scanning)
-                                .disabled(scanning)
-                                .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
-                        )
-                    })
-                    .child(downloads),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for Sidebar {
@@ -624,7 +548,6 @@ impl Render for Sidebar {
         let no_matches = !state.snapshot.library.games.is_empty() && self.rows.is_empty();
         let filtering = !state.filters.is_empty();
         let toolbar = self.render_toolbar(cx);
-        let footer = self.render_footer(cx);
         let list =
             v_virtual_list(cx.entity(), "games", self.sizes.clone(), Self::render_rows).track_scroll(&self.scroll);
         div()
@@ -687,7 +610,6 @@ impl Render for Sidebar {
                         )
                     }),
             )
-            .child(footer)
     }
 }
 
@@ -754,11 +676,6 @@ pub(crate) fn row_tile(game: &model::Game, data_dir: Option<&Path>, cx: &App) ->
             .text_color(theme.muted_foreground)
             .child(first_letter(&game.name)),
     }
-}
-
-/// A footer button: Electron's ghost `icon-sm`.
-fn footer_button(id: &'static str, icon: Hugeicon, label: &'static str) -> Button {
-    Button::new(id).ghost().small().icon(icon).accessibility_label(label).tooltip(label)
 }
 
 pub fn first_letter(name: &str) -> String {

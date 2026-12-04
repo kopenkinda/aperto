@@ -1,10 +1,10 @@
 //! The main window: a 48px tab bar across the top (Library, Discover, Disk usage, and Settings
-//! on the right), under it the current tab, and the toast stack (library error, sidebar error, scan
-//! summary). Owner: ui-main.
+//! on the right; Downloads opens from the status bar), under it the current tab with the toast stack (library error, sidebar error, scan
+//! summary), and the status bar while something runs. Owner: ui-main.
 
 use super::discover::{self, Discover};
 use super::settings::{self, Settings};
-use super::{common, disk_usage, game_page::GamePage, sidebar::Sidebar};
+use super::{common, disk_usage, game_page::GamePage, sidebar::Sidebar, status_bar};
 use crate::state::AppState;
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
@@ -27,6 +27,8 @@ pub enum Tab {
     Discover,
     DiskUsage,
     Settings,
+    /// Not in the tab bar: the status bar opens it.
+    Downloads,
 }
 
 impl Tab {
@@ -36,6 +38,7 @@ impl Tab {
             Tab::Discover => "Discover",
             Tab::DiskUsage => "Disk usage",
             Tab::Settings => "Settings",
+            Tab::Downloads => "Downloads",
         }
     }
 
@@ -45,6 +48,7 @@ impl Tab {
             Tab::Discover => Hugeicon::Compass,
             Tab::DiskUsage => Hugeicon::HardDrive,
             Tab::Settings => Hugeicon::Settings02,
+            Tab::Downloads => Hugeicon::Download04,
         }
     }
 }
@@ -417,6 +421,7 @@ impl Render for MainWindow {
                 )
                 .into_any_element(),
             Tab::DiskUsage => disk_usage::render(self.state.read(cx), cx),
+            Tab::Downloads => status_bar::page(self.state.read(cx), cx),
             Tab::Discover => {
                 self.discover.clone().map(IntoElement::into_any_element).unwrap_or_else(|| Empty.into_any_element())
             }
@@ -435,7 +440,8 @@ impl Render for MainWindow {
             .text_color(foreground)
             .text_sm()
             .child(self.render_tabs(cx))
-            .child(div().flex_1().min_h_0().child(content))
-            .child(toasts)
+            // Toasts sit inside the tab's area so they never cover the status bar.
+            .child(div().relative().flex_1().min_h_0().child(content).child(toasts))
+            .children(status_bar::render(self.state.read(cx), self.tab, cx))
     }
 }

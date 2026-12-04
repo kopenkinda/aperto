@@ -16,17 +16,25 @@ use std::sync::{Mutex, PoisonError, TryLockError};
 /// run at a time of the update check, Find tags and Re-add tags.
 #[derive(Debug, Default)]
 pub struct UpdateChecks {
-    pub progress: Mutex<Option<(usize, usize)>>,
+    pub progress: Mutex<Option<CheckProgress>>,
     pub running: Mutex<()>,
     /// The report of the Find tags run in progress or last finished.
     pub(crate) tagging: Mutex<Option<AutoTagReport>>,
     pub(crate) refilling: Mutex<Option<RefillReport>>,
 }
 
+/// How far a running update check is, and the game it asks about now (`None` while F95zone
+/// answers for many threads at once).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckProgress {
+    pub checked: usize,
+    pub total: usize,
+    pub game: Option<String>,
+}
+
 impl UpdateChecks {
-    /// `(checked, total)` while a check runs.
-    pub fn progress(&self) -> Option<(usize, usize)> {
-        *self.progress.lock().unwrap()
+    pub fn progress(&self) -> Option<CheckProgress> {
+        self.progress.lock().unwrap().clone()
     }
 }
 
@@ -76,14 +84,16 @@ pub fn check_updates(core: &Aperto) -> Result<()> {
 
 /// Listed games linked to itch.io, with their page and kind, when an itch.io account is signed in
 /// (or still being checked, as at startup).
-fn itch_games(core: &Aperto) -> Vec<(String, String, Kind)> {
+fn itch_games(core: &Aperto) -> Vec<(String, String, String, Kind)> {
     if !matches!(core.accounts.state(StoreSite::Itch), AccountState::SignedIn { .. } | AccountState::Checking) {
         return Vec::new();
     }
     core.store.read(|library| {
         library
             .listed()
-            .filter_map(|game| game.link(Site::Itch).map(|link| (game.id.clone(), link.id.clone(), game.kind())))
+            .filter_map(|game| {
+                game.link(Site::Itch).map(|link| (game.id.clone(), game.name.clone(), link.id.clone(), game.kind()))
+            })
             .collect()
     })
 }
@@ -108,10 +118,16 @@ fn check(core: &Aperto) -> Result<()> {
         .filter_map(|game| game.link(Site::F95).map(|link| link.id.clone()))
         .filter(|id| seen.insert(id.clone()))
         .collect();
+    // The game each thread belongs to, so the status bar can say which one is checked.
+    let thread_games: HashMap<&str, &str> = library
+        .listed()
+        .filter_map(|game| game.link(Site::F95).map(|link| (link.id.as_str(), game.name.as_str())))
+        .collect();
     let itch_games = itch_games(core);
     let total = unlinked.len() + threads.len() + itch_games.len();
-    let progress = |checked: usize| {
-        *core.updates.progress.lock().unwrap() = Some((checked, total));
+    let progress = |checked: usize, game: Option<&str>| {
+        let game = game.map(String::from);
+        *core.updates.progress.lock().unwrap() = Some(CheckProgress { checked, total, game });
         core.changed();
     };
     // Any failed request leaves `updatesCheckedAt` alone so the next focus tries again, and the
@@ -119,7 +135,7 @@ fn check(core: &Aperto) -> Result<()> {
     let mut failure = None;
     let mut matched = Vec::new();
     for (index, game) in unlinked.iter().enumerate() {
-        progress(index);
+        progress(index, Some(&game.name));
         match f95::match_thread(core, &game.name) {
             Ok(Some(hit)) => matched.push((game.id.clone(), hit)),
             Ok(None) => {}
@@ -129,13 +145,15 @@ fn check(core: &Aperto) -> Result<()> {
             }
         }
     }
-    let (versions, result) = f95::versions(core, &threads, &mut |checked| progress(unlinked.len() + checked));
+    let (versions, result) = f95::versions(core, &threads, &mut |checked, thread| {
+        progress(unlinked.len() + checked, thread.and_then(|thread| thread_games.get(thread).copied()))
+    });
     let failure = failure.or(result.err());
     // The version itch.io offers of each game it was asked about (`None`: none it can tell).
     let mut itch_versions: HashMap<String, Option<String>> = HashMap::new();
     let mut itch_failure = None;
-    for (index, (id, page, kind)) in itch_games.iter().enumerate() {
-        progress(unlinked.len() + threads.len() + index);
+    for (index, (id, name, page, kind)) in itch_games.iter().enumerate() {
+        progress(unlinked.len() + threads.len() + index, Some(name));
         match itch::latest(core, page, Some(Platform::first_for(*kind))) {
             Ok(found) => {
                 itch_versions.insert(id.clone(), found.and_then(|(_, version)| version));
