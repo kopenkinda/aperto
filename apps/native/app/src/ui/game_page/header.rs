@@ -445,7 +445,8 @@ impl GamePage {
                 .child(div().type_xs().text_color(theme.muted_foreground).child(label))
                 .child(value)
         };
-        let stars = self.rating.clone().filter(|_| crossover).map(|rating| {
+        let shown = cx.try_global::<crate::theme::Look>().copied().unwrap_or_default().ratings;
+        let stars = self.rating.clone().filter(|_| crossover && shown).map(|rating| {
             let name = game.name.clone();
             let tip: SharedString = format!(
                 "CodeWeavers rates {} {} of 5 in CrossOver on Mac.\nClick to open its page.",

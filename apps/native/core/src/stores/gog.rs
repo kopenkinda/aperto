@@ -206,7 +206,7 @@ fn products(body: &Value) -> Vec<OwnedGame> {
                 cover: product["image"]
                     .as_str()
                     .filter(|image| !image.is_empty())
-                    .map(|image| format!("https:{image}_196.jpg")),
+                    .map(|image| format!("https:{image}_392.jpg")),
                 author: String::new(),
                 platforms: [("Mac", Platform::Mac), ("Windows", Platform::Windows), ("Linux", Platform::Linux)]
                     .into_iter()
@@ -500,7 +500,7 @@ mod tests {
         ]});
         let games = products(&page);
         assert_eq!(games[0].page, "old_game");
-        assert_eq!(games[0].cover.as_deref(), Some("https://images-1.gog-statics.com/abc_196.jpg"));
+        assert_eq!(games[0].cover.as_deref(), Some("https://images-1.gog-statics.com/abc_392.jpg"));
         assert_eq!(games[0].platforms, vec![Platform::Mac, Platform::Windows]);
         assert_eq!((games[1].id.as_str(), games[1].page.as_str(), games[1].cover.as_deref()), ("2", "new_game", None));
     }

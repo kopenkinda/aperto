@@ -8,7 +8,7 @@ use crate::ui::common::{self, Hugeicon};
 use aperto_core::model::Site;
 use aperto_core::{Aperto, Result};
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -325,64 +325,6 @@ pub fn cover(url: Option<&str>, w: Pixels, h: Pixels, cx: &mut App) -> AnyElemen
             .into_any_element(),
         None => div().w(w).h(h).flex_shrink_0().rounded(px(4.)).bg(muted).into_any_element(),
     }
-}
-
-/// A tab with its own page list where the Library sidebar sits, so switching tabs keeps the
-/// layout (Discover, Settings).
-pub fn nav_shell(nav: Vec<AnyElement>, pane: AnyElement, cx: &App) -> Div {
-    let theme = cx.theme();
-    div()
-        .size_full()
-        .flex()
-        .text_sm()
-        .text_color(theme.foreground)
-        .child(
-            div()
-                .w(px(256.))
-                .h_full()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .p_2()
-                .pt_3()
-                .bg(theme.sidebar)
-                .border_r_1()
-                .border_color(theme.sidebar_border)
-                .children(nav),
-        )
-        .child(pane)
-}
-
-/// One nav item: icon or logo, label, optional trailing element.
-pub fn nav_item(
-    id: impl Into<ElementId>,
-    leading: AnyElement,
-    label: impl Into<SharedString>,
-    trailing: Option<AnyElement>,
-    current: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .py(px(6.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .hover(|style| style.bg(theme.sidebar_accent))
-        .when(current, |item| item.bg(theme.sidebar_accent).font_weight(FontWeight::MEDIUM))
-        .child(leading)
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
-        .children(trailing)
-}
-
-/// A muted Hugeicon at 16px, as nav items use.
-pub fn nav_icon(icon: Hugeicon, cx: &App) -> AnyElement {
-    Icon::new(icon).size(px(16.)).text_color(cx.theme().muted_foreground).into_any_element()
 }
 
 /// "5 minutes ago", "yesterday" (Intl.RelativeTimeFormat "en", numeric auto), for ISO `time`.

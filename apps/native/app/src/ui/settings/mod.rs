@@ -424,6 +424,34 @@ impl Settings {
         }
     }
 
+    /// A switch for one of the look's settings, applied and saved when flipped.
+    fn look_switch(
+        &self,
+        id: &'static str,
+        on: bool,
+        disabled: bool,
+        label: &'static str,
+        set: fn(&mut Look, bool),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        common::switch(
+            id,
+            on,
+            disabled,
+            cx.theme().background,
+            cx.listener(move |this, on: &bool, window, cx| {
+                let mut look = cx.try_global::<Look>().copied().unwrap_or_default();
+                set(&mut look, *on);
+                crate::theme::set_look(look, window, cx);
+                this.save_look(look);
+                cx.notify();
+            }),
+            cx,
+        )
+        .accessibility_label(label)
+        .into_any_element()
+    }
+
     fn appearance_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = cx.try_global::<Look>().copied().unwrap_or_default();
         let percent = (look.opacity * 100.).round();
@@ -434,34 +462,38 @@ impl Settings {
             .gap_3()
             .child(div().flex_1().child(Slider::new(&self.opacity).accessibility_label("Window opacity")))
             .child(div().w(px(40.)).text_right().font_features(common::tabular()).child(format!("{percent}%")));
-        let blur = common::switch(
+        let blur = self.look_switch(
             "window-blur",
             look.blur,
             look.opacity >= 1.,
-            cx.theme().background,
-            cx.listener(|this, on: &bool, window, cx| {
-                let look = Look { blur: *on, ..cx.try_global::<Look>().copied().unwrap_or_default() };
-                crate::theme::set_look(look, window, cx);
-                this.save_look(look);
-                cx.notify();
-            }),
+            "Blur behind the window",
+            |look, on| look.blur = on,
             cx,
-        )
-        .accessibility_label("Blur behind the window");
-        let status_bar = common::switch(
+        );
+        let status_bar = self.look_switch(
             "always-status-bar",
             look.status_bar,
             false,
-            cx.theme().background,
-            cx.listener(|this, on: &bool, window, cx| {
-                let look = Look { status_bar: *on, ..cx.try_global::<Look>().copied().unwrap_or_default() };
-                crate::theme::set_look(look, window, cx);
-                this.save_look(look);
-                cx.notify();
-            }),
+            "Always show the status bar",
+            |look, on| look.status_bar = on,
             cx,
-        )
-        .accessibility_label("Always show the status bar");
+        );
+        let featured = self.look_switch(
+            "discover-featured",
+            look.featured,
+            false,
+            "Featured game in Discover",
+            |look, on| look.featured = on,
+            cx,
+        );
+        let ratings = self.look_switch(
+            "crossover-ratings",
+            look.ratings,
+            false,
+            "CrossOver ratings",
+            |look, on| look.ratings = on,
+            cx,
+        );
         vec![
             widgets::group(
                 "Window",
@@ -494,6 +526,25 @@ impl Settings {
                     Some(hint("Otherwise it shows only while a download, unarchive or scan runs.")),
                     cx,
                 )],
+                cx,
+            )
+            .into_any_element(),
+            widgets::group(
+                "Games",
+                vec![
+                    row(
+                        "Featured game in Discover",
+                        featured,
+                        Some(hint("A game you own but have not added yet, a different one each day, above the store's games.")),
+                        cx,
+                    ),
+                    row(
+                        "CrossOver ratings",
+                        ratings,
+                        Some(hint("CodeWeavers' CrossOver rating of Windows games, as stars in Discover and on the game page.")),
+                        cx,
+                    ),
+                ],
                 cx,
             )
             .into_any_element(),

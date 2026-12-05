@@ -23,7 +23,7 @@ const EXPIRED: &str = "Session expired. Sign in again.";
 
 pub struct AccountRow {
     pub store: StoreSite,
-    /// Settings offers "Your games"; Discover already shows them.
+    /// Settings names the store and offers "Your games"; Discover already shows both.
     library_button: bool,
     task: Entity<TaskState>,
     state: Entity<AppState>,
@@ -379,6 +379,13 @@ impl Render for AccountRow {
                 (control, Some(hint(error.unwrap_or_else(|| signed_out_hint(store).to_string()))))
             }
         };
-        div().id(("account", store as usize)).child(field(store.label(), control, hint_element, cx))
+        // Discover's header already names the store.
+        let row = if self.library_button {
+            field(store.label(), control, hint_element, cx)
+        } else {
+            let hint = hint_element.map(|hint| div().text_color(cx.theme().muted_foreground).child(hint));
+            div().flex().flex_col().items_start().gap_3().children(hint).child(control).into_any_element()
+        };
+        div().id(("account", store as usize)).child(row)
     }
 }

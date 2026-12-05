@@ -112,18 +112,21 @@ pub fn init(cx: &mut App) {
 }
 
 /// The window's look, after Sonora's: how much of the window stays opaque, whether macOS
-/// blurs the desktop that shows through, and whether the status bar stays when nothing runs.
+/// blurs the desktop that shows through, whether the status bar stays when nothing runs, and
+/// whether Discover shows its pick of the day and games show CodeWeavers' CrossOver rating.
 /// Saved in `ui.json`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub opacity: f32,
     pub blur: bool,
     pub status_bar: bool,
+    pub featured: bool,
+    pub ratings: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { opacity: 1., blur: true, status_bar: false }
+        Self { opacity: 1., blur: true, status_bar: false, featured: true, ratings: true }
     }
 }
 

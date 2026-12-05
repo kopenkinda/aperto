@@ -138,13 +138,10 @@ impl MainWindow {
         self.switch(tab, cx);
     }
 
-    /// Shows `tab`, dropping the views of the tabs left.
+    /// Shows `tab`, dropping Settings when it is left. Discover stays, with its lists and search.
     fn switch(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if tab != Tab::Settings {
             self.settings = None;
-        }
-        if tab != Tab::Discover {
-            self.discover = None;
         }
         self.tab = tab;
         cx.notify();
@@ -153,8 +150,7 @@ impl MainWindow {
     /// The Discover tab on `store`, else on the store it shows (or the last one).
     pub fn show_discover(&mut self, store: Option<StoreSite>, window: &mut Window, cx: &mut Context<Self>) {
         match (&self.discover, store) {
-            (Some(discover), Some(store)) => discover.update(cx, |discover, cx| discover.select(store, window, cx)),
-            (Some(_), None) => {}
+            (Some(discover), store) => discover.update(cx, |discover, cx| discover.select(store, window, cx)),
             (None, store) => self.discover = Some(discover::open(store, window, cx)),
         }
         self.switch(Tab::Discover, cx);

@@ -550,6 +550,7 @@ hugeicons! {
     FolderAdd = "folder-add",
     FolderLibrary = "folder-library",
     FolderOpen = "folder-open",
+    Globe02 = "globe-02",
     HardDrive = "hard-drive",
     Image01 = "image-01",
     Library = "library",
@@ -672,6 +673,26 @@ pub fn agent_logo(id: &str, size: f32) -> AnyElement {
         }
         None => icon(Hugeicon::AiProgramming, size).into_any_element(),
     }
+}
+
+/// A platform's logo (svgl; Apple's dark version), or a globe for games that run in a browser.
+pub fn platform_logo(platform: aperto_core::stores::Platform, size: f32) -> AnyElement {
+    use aperto_core::stores::Platform;
+    static LOGOS: LazyLock<[Arc<Image>; 3]> = LazyLock::new(|| {
+        let svg = |bytes: &[u8]| embedded(ImageFormat::Svg, bytes);
+        [
+            svg(include_bytes!("../../assets/logos/apple.svg")),
+            svg(include_bytes!("../../assets/logos/windows.svg")),
+            svg(include_bytes!("../../assets/logos/linux.svg")),
+        ]
+    });
+    let logo = match platform {
+        Platform::Mac => &LOGOS[0],
+        Platform::Windows => &LOGOS[1],
+        Platform::Linux => &LOGOS[2],
+        Platform::Web => return icon(Hugeicon::Globe02, size).into_any_element(),
+    };
+    img(logo.clone()).size(px(size)).flex_shrink_0().object_fit(ObjectFit::Contain).into_any_element()
 }
 
 /// The 8px tag color dot; uncolored tags get muted at 40%.

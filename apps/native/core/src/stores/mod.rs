@@ -72,6 +72,11 @@ impl StoreState {
     pub fn forget_owned(&self, store: StoreSite) {
         self.owned.lock().unwrap().remove(&store);
     }
+
+    /// A store's owned list as last read, until its account or the adult setting changes.
+    pub fn cached_owned(&self, store: StoreSite) -> Option<Vec<OwnedGame>> {
+        self.owned.lock().unwrap().get(&store).cloned()
+    }
 }
 
 /// The games the signed-in account owns, sorted as the store spec says; cached per store.

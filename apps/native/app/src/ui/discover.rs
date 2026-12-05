@@ -14,10 +14,15 @@ use aperto_core::stores::{self, OwnedGame, Platform};
 use aperto_core::windows::rating::CrossoverRating;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, VirtualListScrollHandle, WindowExt as _, v_virtual_list,
+};
 use gpui_kit::{prelude::*, *};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Discover for the Discover tab on `store` (else the last or first signed-in store). It takes
 /// focus itself, so the first button ("Sign in to Steam") shows no focus ring.
@@ -32,22 +37,25 @@ pub fn open(store: Option<StoreSite>, window: &mut Window, cx: &mut App) -> Enti
 struct LastStore(Option<StoreSite>);
 impl Global for LastStore {}
 
-/// Height of one owned-game row in the list, gap included.
-const ROW_HEIGHT: f32 = 58.;
-
 pub struct Discover {
     state: Entity<AppState>,
     store: StoreSite,
     task: Entity<TaskState>,
     accounts: Vec<Entity<AccountRow>>,
-    /// The signed-in store's games; `None` while reading.
+    /// The signed-in store's games, from core's copy at once and then read again; `None` until
+    /// first read.
     games: Option<Vec<OwnedGame>>,
     /// Which store, adult setting and account `games` belongs to; a newer read replaces an
     /// older one.
     loaded: Option<(StoreSite, bool, AccountState)>,
     generation: usize,
     query: Entity<InputState>,
-    scroll: UniformListScrollHandle,
+    scroll: VirtualListScrollHandle,
+    /// Cards per grid row and the grid's width, from the window's width at the last render.
+    columns: usize,
+    width: Pixels,
+    /// The banner's game above the grid; none while searching.
+    featured: Option<OwnedGame>,
     /// CrossOver ratings by title; `None` while looking up or when unrated.
     ratings: HashMap<String, Option<CrossoverRating>>,
     focus: FocusHandle,
@@ -75,12 +83,12 @@ impl Discover {
             })
             .unwrap_or(StoreSite::Steam);
         let task = cx.new(|_| TaskState::default());
-        let query = cx.new(|cx| InputState::new(window, cx));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let accounts =
             StoreSite::ALL.into_iter().map(|store| cx.new(|cx| AccountRow::new(store, false, window, cx))).collect();
         let _subscriptions = vec![
-            cx.observe_in(&state, window, |this, _, window, cx| {
-                this.sync(window, cx);
+            cx.observe(&state, |this, _, cx| {
+                this.sync(cx);
                 cx.notify();
             }),
             cx.observe(&task, |_, _, cx| cx.notify()),
@@ -99,26 +107,37 @@ impl Discover {
             loaded: None,
             generation: 0,
             query,
-            scroll: UniformListScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
+            columns: 1,
+            width: px(0.),
+            featured: None,
             ratings: HashMap::new(),
             focus: cx.focus_handle(),
             _subscriptions,
         };
-        this.sync(window, cx);
+        this.sync(cx);
         this
     }
 
-    pub fn select(&mut self, store: StoreSite, window: &mut Window, cx: &mut Context<Self>) {
-        self.store = store;
-        cx.default_global::<LastStore>().0 = Some(store);
-        self.sync(window, cx);
+    /// Shows `store`, or reads the shown store's games again when coming back to the tab.
+    pub fn select(&mut self, store: Option<StoreSite>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(store) = store.filter(|store| *store != self.store) {
+            self.store = store;
+            cx.default_global::<LastStore>().0 = Some(store);
+            self.query.update(cx, |query, cx| query.set_value("", window, cx));
+            self.scroll = VirtualListScrollHandle::new();
+        }
+        self.loaded = None;
+        self.sync(cx);
         cx.notify();
     }
 
     /// Reads the owned games when a signed-in store is shown whose list is not loaded, also after
-    /// adult content or the account changes (Electron kept the old list, SUSPECT).
-    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let snapshot = &self.state.read(cx).snapshot;
+    /// adult content or the account changes (Electron kept the old list, SUSPECT). The list read
+    /// last shows meanwhile, so only a store's first read shows as loading.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let snapshot = &state.snapshot;
         let key = (self.store, snapshot.library.adult(), snapshot.account(self.store));
         if !snapshot.account(self.store).is_signed_in() {
             self.loaded = None;
@@ -130,39 +149,38 @@ impl Discover {
         self.loaded = Some(key);
         self.generation += 1;
         let generation = self.generation;
-        self.games = None;
-        self.query.update(cx, |query, cx| query.set_value("", window, cx));
+        self.games = state.core.as_ref().and_then(|core| core.stores.cached_owned(self.store));
         self.task.update(cx, |task, cx| {
             task.error = None;
             cx.notify();
         });
         let store = self.store;
         let job = widgets::read(cx, move |core| stores::owned_games(core, store));
-        let window = window.window_handle();
         cx.spawn(async move |this, cx| {
             let result = job.await;
-            window
-                .update(cx, |_, window, cx| {
-                    this.update(cx, |this, cx| {
-                        // A late answer for a store the user left is dropped.
-                        if this.generation != generation {
-                            return;
-                        }
-                        if let Err(error) = &result {
-                            this.task.update(cx, |task, cx| {
-                                task.error = widgets::shown_error(error);
-                                cx.notify();
-                            });
-                        }
-                        let games = result.unwrap_or_default();
-                        let placeholder = format!("Search {} games", games.len());
-                        this.query.update(cx, |query, cx| query.set_placeholder(placeholder, window, cx));
-                        this.games = Some(games);
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .ok();
+            this.update(cx, |this, cx| {
+                // A late answer for a store the user left is dropped.
+                if this.generation != generation {
+                    return;
+                }
+                let games = match result {
+                    Ok(games) => games,
+                    // A list already shown stays; its store answers next time.
+                    Err(_) if this.games.is_some() => return,
+                    Err(error) => {
+                        this.task.update(cx, |task, cx| {
+                            task.error = widgets::shown_error(&error);
+                            cx.notify();
+                        });
+                        Vec::new()
+                    }
+                };
+                if this.games.as_ref() != Some(&games) {
+                    this.games = Some(games);
+                    cx.notify();
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -223,146 +241,282 @@ impl Discover {
         self.query.read(cx).value().trim().to_lowercase()
     }
 
+    /// Pick of the day: a game with art that is not in the library yet, another one each day.
+    /// Stores list games by title, not by when they were bought, so there is no "newest" to show.
+    fn pick_featured(&self, cx: &App) -> Option<OwnedGame> {
+        let site = self.store.site()?;
+        let library = &self.state.read(cx).snapshot.library;
+        let linked: HashSet<&str> =
+            library.games.iter().filter_map(|game| game.link(site)).map(|link| link.id.as_str()).collect();
+        let candidates: Vec<&OwnedGame> = self
+            .games
+            .iter()
+            .flatten()
+            .filter(|game| game.cover.is_some() && !linked.contains(game.page.as_str()))
+            .collect();
+        let day = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() / 86_400;
+        candidates.get(day as usize % candidates.len().max(1)).map(|game| (*game).clone())
+    }
+
+    /// The banner, then one grid row of cards per item.
     fn render_rows(
         &mut self,
         range: std::ops::Range<usize>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        // Only this batch's rows are copied, not the list or the snapshot.
+        let mut rows = Vec::new();
+        let banner = usize::from(self.featured.is_some());
+        if let Some(game) = self.featured.clone().filter(|_| range.start == 0) {
+            rows.push(self.banner(&game, cx));
+        }
+        let range = range.start.max(banner) - banner..range.end - banner;
+        let columns = self.columns;
+        // Only this batch's games are copied, not the list or the snapshot.
         let query = self.query(cx);
-        let games: Vec<OwnedGame> = self.shown_games(&query).skip(range.start).take(range.len()).cloned().collect();
-        let state = self.state.clone();
-        (range.start..)
-            .zip(games)
-            .map(|(index, game)| {
-                let theme = cx.theme().clone();
-                let snapshot = &state.read(cx).snapshot;
-                let has_folder = snapshot.library.games_folder.is_some();
-                let download = snapshot
-                    .store_downloads
-                    .iter()
-                    .find(|item| item.site == game.site && item.game_id == game.game_id)
-                    .map(|download| download.detail.clone());
-                let in_library = game.site.site().is_some_and(|site| {
-                    snapshot.library.games.iter().any(|item| item.link(site).is_some_and(|link| link.id == game.page))
-                });
-                let subline = match &download {
-                    Some(detail) => detail.clone(),
-                    None => std::iter::once(game.author.as_str())
-                        .chain(game.platforms.iter().map(|platform| platform.label()))
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                };
-                // Games without a Mac version would run through CrossOver.
-                let windows_only =
-                    game.platforms.contains(&Platform::Windows) && !game.platforms.contains(&Platform::Mac);
-                let stars = windows_only
-                    .then(|| self.rating(&game.title, cx))
-                    .flatten()
-                    .map(|rating| stars(index, &rating, cx));
-                let action = if download.is_some() {
-                    let (site, game_id) = (game.site, game.game_id.clone());
-                    let group: SharedString = format!("stop-{index}").into();
-                    div()
-                        .group(group.clone())
-                        .child(
-                            Button::new(("stop-download", index))
-                                .ghost()
-                                .small()
-                                .accessibility_label(format!("Stop downloading {}", game.title))
-                                .tooltip("Stop")
-                                .w(px(28.))
-                                .px_0()
-                                .child(
-                                    div()
-                                        .group_hover(group.clone(), |style| style.hidden())
-                                        .child(Spinner::new().with_size(px(16.))),
-                                )
-                                .child(
-                                    div()
-                                        .hidden()
-                                        .group_hover(group, |style| style.flex())
-                                        .child(Icon::new(Hugeicon::Cancel01).size(px(16.))),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(core) = &this.state.read(cx).core {
-                                        core.downloads.stop(site, &game_id);
-                                    }
-                                })),
-                        )
-                        .into_any_element()
-                } else if in_library {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .pr_2()
-                        .type_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(Hugeicon::Tick02).size(px(14.)))
-                        .child("In library")
-                        .into_any_element()
-                } else {
-                    let (site, id) = (game.site, game.id.clone());
-                    Button::new(("download", index))
-                        .outline()
-                        .small()
-                        .icon(Hugeicon::Download04)
-                        .label(if site == StoreSite::Steam { "Install" } else { "Download" })
-                        .disabled(site != StoreSite::Steam && !has_folder)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let id = id.clone();
-                            // A download that looks like a listed game is asked about, not shown as
-                            // an error, in the main window even when Discover was left meanwhile.
-                            widgets::run(
-                                &this.task,
-                                cx,
-                                move |core| match stores::downloads::download_owned(core, site, &id) {
-                                    Ok(()) => Ok(None),
-                                    Err(error) => error.downcast::<LookAlike>().map(Some),
-                                },
-                                |look, cx| {
-                                    if let Some(look) = look {
-                                        super::look_alike::ask(look, cx);
-                                    }
-                                },
-                            );
-                        }))
-                        .into_any_element()
-                };
-                let cover = super::metadata_dialog::cover(game.cover.as_deref(), 48., 40., cx);
+        let games: Vec<OwnedGame> =
+            self.shown_games(&query).skip(range.start * columns).take(range.len() * columns).cloned().collect();
+        let height = cover_height(self.store) + CARD_TEXT + GAP;
+        for (row, chunk) in (range.start..).zip(games.chunks(columns)) {
+            let mut cards = Vec::new();
+            for (column, game) in chunk.iter().enumerate() {
+                cards.push(self.card(row * columns + column, game, cx));
+            }
+            rows.push(div().h(px(height)).flex().gap(px(GAP)).children(cards).into_any_element());
+        }
+        rows
+    }
+
+    /// A game's card: its cover, title, maker, platforms and CrossOver rating, and Download.
+    fn card(&mut self, index: usize, game: &OwnedGame, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let snapshot = &self.state.read(cx).snapshot;
+        let has_folder = snapshot.library.games_folder.is_some();
+        let download = snapshot
+            .store_downloads
+            .iter()
+            .find(|item| item.site == game.site && item.game_id == game.game_id)
+            .map(|download| download.detail.clone());
+        let in_library = game.site.site().is_some_and(|site| {
+            snapshot.library.games.iter().any(|item| item.link(site).is_some_and(|link| link.id == game.page))
+        });
+        let platforms = download.is_none().then(|| platforms(&game.platforms, 12.));
+        let detail = download.clone().unwrap_or_else(|| game.author.clone());
+        // Games without a Mac version would run through CrossOver.
+        let windows_only =
+            game.platforms.contains(&Platform::Windows) && !game.platforms.contains(&Platform::Mac) && look(cx).ratings;
+        let stars =
+            windows_only.then(|| self.rating(&game.title, cx)).flatten().map(|rating| stars(index, &rating, cx));
+        let action = if download.is_some() {
+            let (site, game_id) = (game.site, game.game_id.clone());
+            let group: SharedString = format!("stop-{index}").into();
+            Some(
                 div()
-                    .id(("owned", index))
-                    .h(px(ROW_HEIGHT))
-                    .pb_1()
+                    .group(group.clone())
                     .child(
-                        div()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .p(px(6.))
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .child(cover)
+                        Button::new(("stop-download", index))
+                            .ghost()
+                            .small()
+                            .accessibility_label(format!("Stop downloading {}", game.title))
+                            .tooltip("Stop")
+                            .w(px(28.))
+                            .px_0()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(game.title.clone()))
-                                    .child(
-                                        div().truncate().type_xs().text_color(theme.muted_foreground).child(subline),
-                                    ),
+                                    .group_hover(group.clone(), |style| style.hidden())
+                                    .child(Spinner::new().with_size(px(16.))),
                             )
-                            .children(stars)
-                            .child(action),
+                            .child(
+                                div()
+                                    .hidden()
+                                    .group_hover(group, |style| style.flex())
+                                    .child(Icon::new(Hugeicon::Cancel01).size(px(16.))),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(core) = &this.state.read(cx).core {
+                                    core.downloads.stop(site, &game_id);
+                                }
+                            })),
                     )
-                    .into_any_element()
-            })
-            .collect()
+                    .into_any_element(),
+            )
+        } else if in_library {
+            None
+        } else {
+            let (site, id) = (game.site, game.id.clone());
+            let label = if site == StoreSite::Steam { "Install" } else { "Download" };
+            Some(
+                Button::new(("download", index))
+                    .ghost()
+                    .small()
+                    .icon(Hugeicon::Download04)
+                    .accessibility_label(format!("{label} {}", game.title))
+                    .tooltip(label)
+                    .disabled(site != StoreSite::Steam && !has_folder)
+                    .on_click(cx.listener(move |this, _, _, cx| this.download(site, id.clone(), cx)))
+                    .into_any_element(),
+            )
+        };
+        let cover = super::metadata_dialog::cover(game.cover.as_deref(), CARD_WIDTH, cover_height(game.site), cx);
+        let badge = in_library.then(|| {
+            div()
+                .absolute()
+                .top_2()
+                .left_2()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_0p5()
+                .rounded(px(6.))
+                .bg(black().opacity(0.7))
+                .text_color(white())
+                .type_xs()
+                .child(Icon::new(Hugeicon::Tick02).size(px(12.)))
+                .child("In library")
+        });
+        div()
+            .id(("owned", index))
+            .w(px(CARD_WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().relative().rounded(px(8.)).overflow_hidden().child(cover).children(badge))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(game.title.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().min_w_0().truncate().type_xs().text_color(muted).child(detail))
+                                    .children(platforms)
+                                    .child(div().flex_1())
+                                    .children(stars),
+                            ),
+                    )
+                    .children(action),
+            )
+            .into_any_element()
+    }
+
+    /// Downloads or installs an owned game. One that looks like a listed game is asked about, not
+    /// shown as an error, in the main window even when Discover was left meanwhile.
+    fn download(&mut self, site: StoreSite, id: String, cx: &mut Context<Self>) {
+        widgets::run(
+            &self.task,
+            cx,
+            move |core| match stores::downloads::download_owned(core, site, &id) {
+                Ok(()) => Ok(None),
+                Err(error) => error.downcast::<LookAlike>().map(Some),
+            },
+            |look, cx| {
+                if let Some(look) = look {
+                    super::look_alike::ask(look, cx);
+                }
+            },
+        );
+    }
+
+    /// The pick of the day across the grid's width: its cover on a blur of itself, title, maker,
+    /// platforms, rating and Download.
+    fn banner(&mut self, game: &OwnedGame, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = &self.state.read(cx).snapshot;
+        let has_folder = snapshot.library.games_folder.is_some();
+        let download = snapshot
+            .store_downloads
+            .iter()
+            .find(|item| item.site == game.site && item.game_id == game.game_id)
+            .map(|download| download.detail.clone());
+        let windows_only =
+            game.platforms.contains(&Platform::Windows) && !game.platforms.contains(&Platform::Mac) && look(cx).ratings;
+        let stars =
+            windows_only.then(|| self.rating(&game.title, cx)).flatten().map(|rating| stars(usize::MAX, &rating, cx));
+        let cover_h = BANNER_HEIGHT - 48.;
+        let url = game.cover.clone().unwrap_or_default();
+        let backdrop = widgets::remote_image(&url, cx).map(|file| {
+            img(crate::ui::common::blurred(&file, &url, 6.))
+                .absolute()
+                .rounded(px(12.))
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+        });
+        let (site, id) = (game.site, game.id.clone());
+        let action = match download {
+            Some(detail) => div().text_color(white().opacity(0.7)).child(detail).into_any_element(),
+            None => Button::new("featured-download")
+                .primary()
+                .icon(Hugeicon::Download04)
+                .label(if site == StoreSite::Steam { "Install" } else { "Download" })
+                .disabled(site != StoreSite::Steam && !has_folder)
+                .on_click(cx.listener(move |this, _, _, cx| this.download(site, id.clone(), cx)))
+                .into_any_element(),
+        };
+        let cover = super::metadata_dialog::cover(game.cover.as_deref(), cover_h * ratio(game.site), cover_h, cx);
+        let banner = div()
+            .h(px(BANNER_HEIGHT))
+            .relative()
+            .rounded(px(12.))
+            .overflow_hidden()
+            .bg(cx.theme().muted)
+            .children(backdrop)
+            // GPUI does not clip children to rounded corners, so each layer is rounded itself.
+            .child(div().absolute().inset_0().rounded(px(12.)).bg(black().opacity(0.45)))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .p_6()
+                    .flex()
+                    .items_center()
+                    .gap_8()
+                    .child(div().flex_shrink_0().rounded(px(8.)).overflow_hidden().shadow_lg().child(cover))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_4()
+                            .text_color(white())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .type_2xl()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .line_clamp(2)
+                                            .child(game.title.clone()),
+                                    )
+                                    .child(div().text_color(white().opacity(0.7)).child(game.author.clone())),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(platforms(&game.platforms, 16.))
+                                    .children(stars),
+                            )
+                            .child(action),
+                    ),
+            );
+        div().pb(px(GAP)).child(banner).into_any_element()
     }
 
     fn store_games(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -381,21 +535,31 @@ impl Discover {
                     "Adult sexual content is off, but {name} does not mark such games in a way Aperto can rely on, so some may still appear here. What you download is up to you."
                 )
             };
-            parts.push(
-                div()
-                    .rounded(px(8.))
-                    .bg(theme.muted.opacity(0.6))
-                    .px_3()
-                    .py_2()
-                    .type_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(notice)
-                    .into_any_element(),
-            );
+            parts.push(div().type_xs().text_color(theme.muted_foreground).child(notice).into_any_element());
         }
         parts.extend(widgets::error_alert("add-games-error", &error, cx));
         match &self.games {
-            None => parts.push(widgets::loading("Reading your library…", cx)),
+            // Cards the shape of the grid, so nothing moves when it arrives.
+            None => {
+                let card = || {
+                    div()
+                        .w(px(CARD_WIDTH))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(Skeleton::new().w(px(CARD_WIDTH)).h(px(cover_height(store))).rounded(px(8.)))
+                        .child(Skeleton::new().w(px(160.)).h(px(12.)).rounded(px(4.)))
+                        .child(Skeleton::new().w(px(100.)).h(px(10.)).rounded(px(4.)))
+                };
+                let row = || {
+                    div()
+                        .h(px(cover_height(store) + CARD_TEXT + GAP))
+                        .flex()
+                        .gap(px(GAP))
+                        .children((0..self.columns).map(|_| card()))
+                };
+                parts.push(div().children((0..2).map(|_| row())).into_any_element());
+            }
             Some(games) if games.is_empty() => {
                 if error.is_none() {
                     parts.push(
@@ -404,21 +568,20 @@ impl Discover {
                 }
             }
             Some(_) => {
-                parts.push(
-                    Input::new(&self.query)
-                        .id("search-owned")
-                        .aria_label(format!("Search your {name} games"))
-                        .prefix(Icon::new(Hugeicon::Search01).text_color(theme.muted_foreground))
-                        .into_any_element(),
-                );
                 let query = self.query(cx);
                 let count = self.shown_games(&query).count();
+                let row = size(self.width, px(cover_height(store) + CARD_TEXT + GAP));
+                let banner = self.featured.as_ref().map(|_| size(self.width, px(BANNER_HEIGHT + GAP)));
+                let sizes = banner.into_iter().chain(std::iter::repeat_n(row, count.div_ceil(self.columns))).collect();
+                if count == 0 {
+                    parts.push(widgets::muted(format!("No games match “{query}”."), cx).into_any_element());
+                }
                 parts.push(
                     div()
                         .flex_1()
                         .min_h_0()
                         .child(
-                            uniform_list("owned-games", count, cx.processor(Self::render_rows))
+                            v_virtual_list(cx.entity(), "owned-games", Rc::new(sizes), Self::render_rows)
                                 .track_scroll(&self.scroll)
                                 .size_full(),
                         )
@@ -428,6 +591,45 @@ impl Discover {
         }
         parts
     }
+}
+
+/// Card width, fixed so each cover is decoded at one size however wide the window is.
+const CARD_WIDTH: f32 = 236.;
+/// Space between cards, across and down.
+const GAP: f32 = 24.;
+/// The title and detail lines under a cover.
+const CARD_TEXT: f32 = 48.;
+
+/// The pick of the day's banner.
+const BANNER_HEIGHT: f32 = 280.;
+
+/// Width over height of a store's art, so no store's covers are cropped: Steam's header, itch.io's
+/// cover, DLsite's 4:3 work image, and GOG's and Epic's 16:9 art.
+fn ratio(store: StoreSite) -> f32 {
+    match store {
+        StoreSite::Steam => 460. / 215.,
+        StoreSite::Itch => 315. / 250.,
+        StoreSite::Dlsite => 4. / 3.,
+        _ => 16. / 9.,
+    }
+}
+
+fn cover_height(store: StoreSite) -> f32 {
+    (CARD_WIDTH / ratio(store)).round()
+}
+
+fn look(cx: &App) -> crate::theme::Look {
+    cx.try_global::<crate::theme::Look>().copied().unwrap_or_default()
+}
+
+/// The platforms' logos in a row.
+fn platforms(platforms: &[Platform], size: f32) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(size / 2.))
+        .children(platforms.iter().map(|platform| crate::ui::common::platform_logo(*platform, size)))
 }
 
 /// CodeWeavers' rating as five stars that open its page.
@@ -440,7 +642,6 @@ fn stars(index: usize, rating: &CrossoverRating, cx: &App) -> AnyElement {
     );
     div()
         .id(("stars", index))
-        .mr_1()
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -448,7 +649,7 @@ fn stars(index: usize, rating: &CrossoverRating, cx: &App) -> AnyElement {
         .hover(|style| style.opacity(0.8))
         .children((1..=5).map(|star| {
             let filled = star <= rating.stars;
-            Icon::new(if filled { Hugeicon::StarFilled } else { Hugeicon::Star }).size(px(12.)).text_color(if filled {
+            Icon::new(if filled { Hugeicon::StarFilled } else { Hugeicon::Star }).size(px(10.)).text_color(if filled {
                 palette::amber_400()
             } else {
                 muted
@@ -460,92 +661,139 @@ fn stars(index: usize, rating: &CrossoverRating, cx: &App) -> AnyElement {
 }
 
 impl Render for Discover {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let store = self.store;
+        // As many cards as fit beside the page's 32px margins.
+        let room = window.viewport_size().width / px(1.) - 64.;
+        self.columns = (((room + GAP) / (CARD_WIDTH + GAP)).floor() as usize).clamp(1, 6);
+        let width = px(self.columns as f32 * (CARD_WIDTH + GAP) - GAP);
+        self.width = width;
+        self.featured = if look(cx).featured && self.query(cx).is_empty() { self.pick_featured(cx) } else { None };
         let snapshot = &self.state.read(cx).snapshot;
         let account = snapshot.account(store);
         let signed_in = account.is_signed_in();
         let has_folder = snapshot.library.games_folder.is_some();
         let stores: Vec<_> =
             model::shown_stores(&snapshot.library).into_iter().map(|item| (item, snapshot.account(item))).collect();
-        let mut nav: Vec<AnyElement> = stores
-            .into_iter()
-            .map(|(item, account)| {
-                let sign_in = matches!(account, AccountState::SignedOut | AccountState::Expired { .. }).then(|| {
-                    div()
-                        .type_xs()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(theme.muted_foreground)
-                        .child("Sign in")
-                        .into_any_element()
-                });
-                widgets::nav_item(
-                    ("store", item as usize),
-                    crate::ui::common::site_logo(item.as_str(), true).size(px(16.)).into_any_element(),
-                    item.label(),
-                    sign_in,
-                    item == store,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.select(item, window, cx)))
-                .into_any_element()
-            })
-            .collect();
-        nav.push(
-            widgets::nav_item(
-                "from-folder",
-                widgets::nav_icon(Hugeicon::FolderAdd, cx),
-                "From a folder…",
-                None,
-                false,
-                cx,
-            )
-            .mt_auto()
-            .on_click(cx.listener(|this, _, window, cx| this.add_from_folder(window, cx)))
-            .into_any_element(),
+        let tabs = stores.into_iter().map(|(item, account)| {
+            let current = item == store;
+            let signed_out = matches!(account, AccountState::SignedOut | AccountState::Expired { .. });
+            div()
+                .id(("store", item as usize))
+                .flex()
+                .items_center()
+                .gap_2()
+                .border_b_2()
+                .border_color(if current { theme.foreground } else { transparent_black() })
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if current { theme.foreground } else { theme.muted_foreground })
+                .when(!current, |this| this.cursor_pointer().hover(|style| style.text_color(theme.foreground)))
+                .child(crate::ui::common::site_logo(item.as_str(), true).size(px(16.)))
+                .child(item.label())
+                .when(signed_out, |this| {
+                    this.child(
+                        div()
+                            .type_xs()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(theme.muted_foreground)
+                            .child("Sign in"),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.select(Some(item), window, cx)))
+        });
+        let tabs = div().flex_shrink_0().border_b_1().border_color(theme.border).child(
+            div().w(width).mx_auto().h_11().flex().items_stretch().gap_6().children(tabs).child(div().flex_1()).child(
+                div().flex().items_center().child(
+                    Button::new("from-folder")
+                        .ghost()
+                        .small()
+                        .icon(Hugeicon::FolderAdd)
+                        .label("From a folder…")
+                        .on_click(cx.listener(|this, _, window, cx| this.add_from_folder(window, cx))),
+                ),
+            ),
         );
-        let description = if account == AccountState::Checking {
-            format!("Checking your {} account…", store.label())
-        } else if !signed_in {
-            format!("Sign in to {} to add the games you own.", store.label())
+        // Signed out, the account row below says what signing in does.
+        let description = if !signed_in {
+            None
         } else if store == StoreSite::Steam {
-            "Steam installs the game, the Mac version when there is one; it joins the library when Steam finishes."
-                .into()
+            Some(
+                "Steam installs the game, the Mac version when there is one; it joins the library when Steam finishes.",
+            )
         } else if has_folder {
-            "Downloads the Mac version when there is one, or else the Windows one, into the games folder.".into()
+            Some("Downloads the Mac version when there is one, or else the Windows one, into the games folder.")
         } else {
-            "Choose a games folder in Settings to download games into.".into()
+            Some("Choose a games folder in Settings to download games into.")
         };
+        let count = self.games.as_ref().filter(|_| signed_in).map(|games| match games.len() {
+            1 => "1 game".to_string(),
+            count => format!("{count} games"),
+        });
         let body = if signed_in {
             self.store_games(cx)
         } else {
             let row = self.accounts.iter().find(|row| row.read(cx).store == store).cloned();
             row.map(|row| row.into_any_element()).into_iter().collect()
         };
-        let pane = div()
-            .w_full()
-            .max_w(px(720.))
-            .h_full()
-            .px_8()
-            .py_6()
+        let title = if signed_in { format!("Your {} games", store.label()) } else { store.label().to_string() };
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap_3()
+                    .child(div().truncate().type_2xl().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .children(count.map(|count| {
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground)
+                            .font_features(crate::ui::common::tabular())
+                            .child(count)
+                    })),
+            )
+            .when(signed_in, |this| {
+                this.child(
+                    div().w(px(240.)).flex_shrink_0().child(
+                        Input::new(&self.query)
+                            .id("search-owned")
+                            .aria_label(format!("Search your {} games", store.label()))
+                            .prefix(Icon::new(Hugeicon::Search01).text_color(theme.muted_foreground)),
+                    ),
+                )
+            });
+        let page = div()
+            .w(width)
+            .mx_auto()
+            .flex_1()
+            .min_h_0()
+            .pt_6()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_5()
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().type_lg().font_weight(FontWeight::SEMIBOLD).child(if signed_in {
-                        format!("Your {} games", store.label())
-                    } else {
-                        store.label().to_string()
-                    }))
-                    .child(widgets::muted(description, cx)),
+                    .child(header)
+                    .children(description.map(|description| widgets::muted(description, cx))),
             )
             .children(body);
-        let pane = div().flex_1().min_w_0().h_full().flex().justify_center().child(pane);
-        widgets::nav_shell(nav, pane.into_any_element(), cx).id("discover").track_focus(&self.focus)
+        div()
+            .id("discover")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_sm()
+            .text_color(theme.foreground)
+            .child(tabs)
+            .child(page)
     }
 }

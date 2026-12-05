@@ -260,6 +260,51 @@ fn capture_every_state() {
         s.settle();
         None
     });
+    shoot("discover-games", &|s| {
+        // A signed-in itch.io account whose list was read before: Discover shows it at once.
+        s.command(|core| {
+            use aperto_core::model::StoreSite;
+            use aperto_core::stores::{OwnedGame, Platform};
+            let games = [
+                ("Amber Tides", "Lowfield", vec![Platform::Mac, Platform::Windows]),
+                ("Bramble Post", "Kettle & Co", vec![Platform::Windows]),
+                ("Cinder Market", "Small Hours", vec![Platform::Windows, Platform::Linux]),
+                ("Driftwood Diaries", "Moth Lantern", vec![Platform::Mac]),
+                ("Echoes of the Orchard", "Pale Finch Games", vec![Platform::Windows]),
+                ("Fernway Express", "Lowfield", vec![Platform::Web]),
+                ("Glasshouse", "Tin Roof", vec![Platform::Mac, Platform::Windows, Platform::Linux]),
+                ("Harbor Lights at Midnight, Director's Cut", "Small Hours", vec![Platform::Windows]),
+                ("Inkwell Society", "Moth Lantern", vec![Platform::Windows]),
+                ("Juniper Run", "Kettle & Co", vec![Platform::Mac, Platform::Windows]),
+                ("Kite Season", "Pale Finch Games", vec![Platform::Windows]),
+                ("Lumen Gardens", "Tin Roof", vec![Platform::Windows]),
+            ];
+            let games = games
+                .into_iter()
+                .enumerate()
+                .map(|(index, (title, author, platforms))| OwnedGame {
+                    site: StoreSite::Itch,
+                    id: format!("key-{index}"),
+                    game_id: index.to_string(),
+                    title: title.into(),
+                    page: format!("example.itch.io/game-{index}"),
+                    // Placeholder art at itch.io's cover size.
+                    cover: Some(format!("https://picsum.photos/seed/aperto-{index}/630/500")),
+                    author: author.into(),
+                    platforms,
+                })
+                .collect();
+            core.stores.owned.lock().unwrap().insert(StoreSite::Itch, games);
+            core.accounts.set(StoreSite::Itch, AccountState::SignedIn { name: "tester".into() });
+            Ok(())
+        });
+        s.settle();
+        s.cx.update(|cx| window::open_discover(Some(aperto_core::model::StoreSite::Itch), cx));
+        // Covers download in the background.
+        s.try_wait(15, |_| false);
+        s.settle();
+        None
+    });
     shoot("remove-dialog", &|s| {
         s.select("Lantern Story");
         // The trash button's menu, then its "Remove from library" (an unregistered row, so its

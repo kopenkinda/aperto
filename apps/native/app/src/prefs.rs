@@ -36,6 +36,8 @@ pub fn load(data_dir: &Path) -> Prefs {
             opacity: value["windowOpacity"].as_f64().map_or(1., |opacity| opacity as f32),
             blur: value["windowBlur"].as_bool().unwrap_or(true),
             status_bar: value["alwaysShowStatusBar"] == true,
+            featured: value["discoverFeatured"].as_bool().unwrap_or(true),
+            ratings: value["crossoverRatings"].as_bool().unwrap_or(true),
         },
         collapsed: serde_json::from_value(value["collapsedSections"].clone()).unwrap_or_default(),
     }
@@ -51,6 +53,8 @@ pub fn save(data_dir: &Path, prefs: &Prefs) {
         "windowOpacity": prefs.look.opacity,
         "windowBlur": prefs.look.blur,
         "alwaysShowStatusBar": prefs.look.status_bar,
+        "discoverFeatured": prefs.look.featured,
+        "crossoverRatings": prefs.look.ratings,
         "collapsedSections": prefs.collapsed,
     });
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
@@ -76,9 +80,10 @@ mod tests {
         assert_eq!(load(dir.path()), Prefs::default());
         update(dir.path(), |prefs| prefs.sort = Sort { order: SortOrder::LastPlayed, reversed: true });
         update(dir.path(), |prefs| prefs.settings_page = Some("runtimes".into()));
-        update(dir.path(), |prefs| prefs.look = crate::theme::Look { opacity: 0.6, blur: false, status_bar: true });
+        let look = crate::theme::Look { opacity: 0.6, blur: false, status_bar: true, featured: false, ratings: false };
+        update(dir.path(), |prefs| prefs.look = look);
         let prefs = load(dir.path());
-        assert_eq!(prefs.look, crate::theme::Look { opacity: 0.6, blur: false, status_bar: true });
+        assert_eq!(prefs.look, look);
         assert_eq!(prefs.sort, Sort { order: SortOrder::LastPlayed, reversed: true });
         assert_eq!(prefs.settings_page.as_deref(), Some("runtimes"));
         std::fs::write(dir.path().join("ui.json"), "{ broken").unwrap();

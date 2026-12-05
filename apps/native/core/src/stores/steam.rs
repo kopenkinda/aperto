@@ -144,7 +144,8 @@ fn store_items(json: &str, adult: bool) -> Vec<OwnedGame> {
                 return None;
             }
             let assets = &item["assets"];
-            let art = assets["small_capsule"].as_str().or(assets["header"].as_str()).filter(|art| !art.is_empty());
+            // The 460px header, large enough for Discover's cards; the small capsule is 231px.
+            let art = assets["header"].as_str().or(assets["small_capsule"].as_str()).filter(|art| !art.is_empty());
             let format = assets["asset_url_format"].as_str().filter(|format| !format.is_empty());
             let cover = art.zip(format).map(|(art, format)| {
                 format!(

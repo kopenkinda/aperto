@@ -479,7 +479,8 @@ impl GamePage {
             self.follow(task, cx, |this, engine| this.engine = engine.ok().flatten());
         }
         // Games that run through CrossOver show how well CodeWeavers rates them.
-        if game.steam.is_some() || game.kind() == Kind::Windows {
+        let ratings = cx.try_global::<crate::theme::Look>().copied().unwrap_or_default().ratings;
+        if ratings && (game.steam.is_some() || game.kind() == Kind::Windows) {
             let task = super::settings::widgets::rating(game.name.clone(), cx);
             self.follow(task, cx, |this, rating| this.rating = rating);
         }
