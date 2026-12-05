@@ -1,5 +1,5 @@
 //! The icon Explorer shows for an .exe: first icon group, largest then deepest image (spec:
-//! windows.md §12). Owner: windows.
+//! windows.md §12), and the machine an .exe is built for. Owner: windows.
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -19,6 +19,20 @@ pub fn extract_icon(exe: &Path) -> Option<PathBuf> {
         std::env::temp_dir().join(format!("aperto-icon-{}.{}", uuid::Uuid::new_v4(), if png { "png" } else { "ico" }));
     std::fs::write(&output, bytes).ok()?;
     Some(output)
+}
+
+/// The machine in an .exe's or .dll's PE header: `0x14C` x86, `0x8664` x64, `0xAA64` ARM64.
+pub(crate) fn pe_machine(path: &Path) -> Option<u16> {
+    let file = File::open(path).ok()?;
+    let dos = read(&file, 0, 64)?;
+    if &dos[..2] != b"MZ" {
+        return None;
+    }
+    let header = read(&file, u64::from(u32_at(&dos, 0x3C)?), 6)?;
+    if &header[..4] != b"PE\0\0" {
+        return None;
+    }
+    u16_at(&header, 4)
 }
 
 /// Exactly `length` bytes at `position`. Resource data in game executables is small; anything

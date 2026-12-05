@@ -156,6 +156,34 @@ fn capture_every_state() {
             None
         });
     }
+    shoot("mods-plugins", &|s| {
+        s.select("Lantern Story");
+        s.with(|window, cx| window.click("Mods", cx));
+        None
+    });
+    for (name, tab) in [("mods-overview", None), ("mods-bepinex", Some("Mods"))] {
+        shoot(name, &|s| {
+            let plugins = "BepInEx/plugins/";
+            let files =
+                ["XUnity.AutoTranslator/Core.dll", "XUnity.AutoTranslator/ExIni.dll", "Cheats.dll", "Old.dll.old"];
+            let mut files: Vec<String> = files.iter().map(|file| format!("{plugins}{file}")).collect();
+            files.extend(["BepInEx/core/".into(), "doorstop_config.ini".into()]);
+            ashen_road_copy(s, &files);
+            if let Some(tab) = tab {
+                s.with(|window, cx| window.click(tab, cx));
+            }
+            None
+        });
+    }
+    // A Unity game without BepInEx: Mono, then IL2CPP (`GameAssembly.dll`).
+    for (name, extra) in [("mods-install", None), ("mods-install-il2cpp", Some("GameAssembly.dll"))] {
+        shoot(name, &|s| {
+            let files = ["UnityPlayer.dll", "AshenRoad_Data/"].into_iter().chain(extra).map(String::from);
+            ashen_road_copy(s, &files.collect::<Vec<_>>());
+            s.with(|window, cx| window.click("Mods", cx));
+            None
+        });
+    }
     shoot("main-renpy", &|s| {
         s.select("Moonlit Garden");
         None
@@ -363,6 +391,33 @@ fn shot(visual: &Path, out: &Path, name: &str, steps: &dyn Fn(&mut Session) -> O
     println!("{name}: {note}");
     std::fs::write(&txt, format!("{note}\n")).unwrap();
     if reached { Ok(()) } else { Err(note) }
+}
+
+/// Points "Ashen Road" at a copy of its folder in the run with `files` added (a trailing `/`
+/// makes a folder), then shows it, so the shared fixture keeps no mod files.
+fn ashen_road_copy(s: &mut Session, files: &[String]) {
+    let (id, folder) = s.read(|state| {
+        let game = state.snapshot.library.games.iter().find(|game| game.name == "Ashen Road").unwrap();
+        (game.id.clone(), PathBuf::from(&game.folder))
+    });
+    let copy = aperto_core::store::data_dir().join("games/Ashen Road");
+    std::fs::create_dir_all(&copy).unwrap();
+    for file in ["AshenRoad.exe", "readme.txt"] {
+        std::fs::copy(folder.join(file), copy.join(file)).unwrap();
+    }
+    for file in files {
+        let path = copy.join(file);
+        if file.ends_with('/') {
+            std::fs::create_dir_all(&path).unwrap();
+        } else {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let data = if file == "doorstop_config.ini" { "[General]\nenabled = true\n" } else { "" };
+            std::fs::write(&path, data).unwrap();
+        }
+    }
+    s.command(move |core| aperto_core::library::relink(core, &id, &copy));
+    s.select("Ashen Road");
+    s.settle();
 }
 
 fn make_run(visual: &Path, name: &str) -> PathBuf {

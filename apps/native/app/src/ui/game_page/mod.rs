@@ -1,4 +1,5 @@
-//! The game page: header, action bar, alerts, settings, plugins, links, activity (spec:
+//! The game page: header, action bar, Overview and Mods tabs when the game has mods, alerts,
+//! settings, plugins and BepInEx mods, links, activity (spec:
 //! ui-main.md §4), the empty and loading states, and the page of an archived entry.
 //! Owner: ui-main.
 //!
@@ -11,6 +12,7 @@ mod archive;
 mod body;
 mod dialogs;
 mod header;
+mod mods;
 
 use super::common::{self, Picker};
 use super::sidebar::{self, Sidebar};
@@ -125,8 +127,16 @@ pub struct GamePage {
     engine: Option<Engine>,
     rating: Option<CrossoverRating>,
     plugins: Plugins,
+    /// BepInEx and its mods; `None` without BepInEx in a game that is not a Unity game.
+    mods: Option<aperto_core::meta::bepinex::State>,
+    /// Overview or Mods, when the game has mods.
+    section: mods::Section,
+    /// Filters the plugin or mod list.
     plugin_search: Entity<InputState>,
     was_running: bool,
+    /// The folder plugins and mods were read from, and whether it was missing then; relinking,
+    /// updating or reconnecting a drive changes it.
+    files: (String, bool),
     artwork: Option<Artwork>,
     tag_line_width: Rc<Cell<Pixels>>,
     /// The header's title row, which decides whether the tracked title fits on one line.
@@ -252,8 +262,11 @@ impl GamePage {
             engine: None,
             rating: None,
             plugins: Plugins::Loading,
+            mods: None,
+            section: mods::Section::default(),
             plugin_search,
             was_running: false,
+            files: Default::default(),
             artwork: None,
             tag_line_width: Rc::new(Cell::new(px(0.))),
             title_width: Rc::new(Cell::new(px(0.))),
@@ -365,9 +378,13 @@ impl GamePage {
             });
         }
 
-        // Launching can add the getPixel fix, so plugins are read again when the game closes.
-        if self.was_running && !running {
+        // Launching can add the getPixel fix, and a game can change its mods, so both are read
+        // again when it closes, moves or comes back.
+        let files = (game.root.clone(), self.state.read(cx).snapshot.is_missing(&game.id));
+        if self.was_running && !running || self.files != files {
+            self.files = files;
             self.load_plugins(&game, cx);
+            self.load_mods(&game, cx);
         }
         self.was_running = running;
         cx.notify();
@@ -431,6 +448,7 @@ impl GamePage {
         self.saved_flags = game.flags.join("\n");
         self.saved_tags = game.tags.clone();
         self.was_running = self.state.read(cx).snapshot.is_running(&game.id);
+        self.files = (game.root.clone(), self.state.read(cx).snapshot.is_missing(&game.id));
         let (name, flags, tags) = (game.name.clone(), self.saved_flags.clone(), game.tags.clone());
         self.name.update(cx, |input, cx| input.set_value(name, window, cx));
         self.flags.update(cx, |input, cx| {
@@ -440,14 +458,19 @@ impl GamePage {
             input.set_placeholder(placeholder, window, cx);
         });
         self.tags.update(cx, |editor, cx| editor.set_tags(tags, cx));
-        self.plugin_search.update(cx, |input, cx| input.set_value("", window, cx));
+        self.plugin_search.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.set_placeholder(if game.kind() == Kind::Nwjs { "Search plugins" } else { "Search mods" }, window, cx);
+        });
         self.plugins = Plugins::Loading;
-        // A game whose files are gone has no plugins or engine to read.
+        self.mods = None;
+        // A game whose files are gone has no plugins, mods or engine to read.
         if self.state.read(cx).snapshot.is_missing(&game.id) {
             self.plugins = Plugins::Absent;
         } else if game.kind() == Kind::Nwjs {
             self.load_plugins(game, cx);
         } else {
+            self.load_mods(game, cx);
             // Unknown engines just get no controls; the flags text still works.
             let id = game.id.clone();
             let task = self.state.update(cx, |state, cx| {

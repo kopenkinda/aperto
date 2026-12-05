@@ -155,22 +155,33 @@ fn resize_grip(color: Hsla) -> impl IntoElement {
 
 impl GamePage {
     pub(super) fn render_body(&self, game: &Game, window: &mut Window, cx: &Context<Self>) -> AnyElement {
+        let count = self.mod_count(game);
+        let tabs = count.map(|count| self.render_sections(count, cx));
+        if count.is_some() && self.section == super::mods::Section::Mods {
+            let plugins = self.render_plugins(game, cx);
+            let bepinex = self.render_bepinex(game, cx);
+            // Mod changes report here; the Overview's alerts are not shown on this tab.
+            let error = self
+                .error
+                .as_ref()
+                .map(|error| common::alert(true, None, None, Some(div().child(error.clone()).into_any_element()), cx));
+            let mods =
+                div().px_8().py_6().flex().flex_col().gap_8().children(error).children(plugins).children(bepinex);
+            return div().children(tabs).child(mods).into_any_element();
+        }
         let wide = window.viewport_size().width >= px(1024.);
         let alerts = self.render_alerts(game, cx);
         let settings = self.render_settings(game, cx);
-        let plugins = self.render_plugins(game, cx);
         let aside = self.render_aside(game, cx);
-        div()
+        let overview = div()
             .px_8()
             .py_6()
             .flex()
             .gap_8()
             .when(!wide, |this| this.flex_col())
-            .child(
-                div().flex_1().min_w_0().flex().flex_col().gap_8().children(alerts).child(settings).children(plugins),
-            )
-            .child(div().when(wide, |this| this.w(px(288.)).flex_shrink_0()).child(aside))
-            .into_any_element()
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_8().children(alerts).child(settings))
+            .child(div().when(wide, |this| this.w(px(288.)).flex_shrink_0()).child(aside));
+        div().children(tabs).child(overview).into_any_element()
     }
 
     /// An inline link that runs `action` on the page.
