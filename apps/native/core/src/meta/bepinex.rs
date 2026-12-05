@@ -114,6 +114,12 @@ pub fn install(core: &Aperto, id: &str) -> Result<Mods> {
     let zip = crate::net::fetch_pinned(build.url, build.sha256, "BepInEx files", Duration::from_secs(600))?;
     let root = Path::new(&game.root);
     place(&zip, root)?;
+    // Games that clear the scene on load destroy BepInEx 5's manager object, and with it every
+    // mod's Update; hiding it keeps mods running. BepInEx fills in the rest of the file.
+    if !build.il2cpp {
+        fs::create_dir_all(root.join("BepInEx/config"))?;
+        fs::write(root.join("BepInEx/config/BepInEx.cfg"), "[Chainloader]\n\nHideManagerGameObject = true\n")?;
+    }
     Ok(read(root))
 }
 
