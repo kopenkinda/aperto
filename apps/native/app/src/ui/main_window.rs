@@ -1,11 +1,15 @@
-//! The main window: sidebar beside the game page, 48px drag strips across the top, and the toast
-//! stack (library error, sidebar error, scan summary). Owner: ui-main.
+//! The main window: a 48px tab bar across the top (Library, Discover, Disk usage, and Settings
+//! on the right; Downloads opens from the status bar), under it the current tab with the toast stack (library error, sidebar error, scan
+//! summary), and the status bar while something runs. Owner: ui-main.
 
-use super::{common, game_page::GamePage, sidebar::Sidebar};
+use super::discover::{self, Discover};
+use super::settings::{self, Settings};
+use super::{common, disk_usage, game_page::GamePage, sidebar::Sidebar, status_bar};
 use crate::state::AppState;
 use crate::ui::common::Button;
 use crate::ui::common::Hugeicon;
 use aperto_core::model::Slot;
+use aperto_core::model::StoreSite;
 use aperto_core::scan::ScanReport;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -16,6 +20,39 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Library,
+    Discover,
+    DiskUsage,
+    Settings,
+    /// Not in the tab bar: the status bar opens it.
+    Downloads,
+}
+
+impl Tab {
+    fn title(self) -> &'static str {
+        match self {
+            Tab::Library => "Library",
+            Tab::Discover => "Discover",
+            Tab::DiskUsage => "Disk usage",
+            Tab::Settings => "Settings",
+            Tab::Downloads => "Downloads",
+        }
+    }
+
+    fn icon(self) -> Hugeicon {
+        match self {
+            Tab::Library => Hugeicon::Library,
+            Tab::Discover => Hugeicon::Compass,
+            Tab::DiskUsage => Hugeicon::HardDrive,
+            Tab::Settings => Hugeicon::Settings02,
+            Tab::Downloads => Hugeicon::Download04,
+        }
+    }
+}
+
 /// Marks that the window's key bindings are registered (once per app).
 struct KeysBound;
 impl Global for KeysBound {}
@@ -24,6 +61,11 @@ pub struct MainWindow {
     pub state: Entity<AppState>,
     pub sidebar: Entity<Sidebar>,
     pub page: Entity<GamePage>,
+    pub tab: Tab,
+    /// Exist while their tab is shown, so each visit reads afresh; dropping Settings saves a hook
+    /// still being edited.
+    settings: Option<Entity<Settings>>,
+    discover: Option<Entity<Discover>>,
     /// Image addresses seen per game and slot, to drop GPUI's cached pixels when one changes.
     images: HashMap<(String, Slot), (String, PathBuf)>,
     /// The scan summary dismissed last (by `finished_at`), and the summary's own state.
@@ -44,9 +86,14 @@ impl MainWindow {
         let state = AppState::global(cx);
         // The saved sort applies from the first frame.
         let data_dir = state.read(cx).core.as_ref().map(|core| core.data_dir.clone());
+        // So does the window's look.
         if let Some(data_dir) = data_dir {
-            let sort = crate::prefs::load(&data_dir).sort;
-            state.update(cx, |state, _| state.sort = sort);
+            let prefs = crate::prefs::load(&data_dir);
+            state.update(cx, |state, _| {
+                state.sort = prefs.sort;
+                state.collapsed = prefs.collapsed;
+            });
+            crate::theme::set_look(prefs.look, window, cx);
         }
         let page = cx.new(|cx| GamePage::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(page.downgrade(), window, cx));
@@ -65,6 +112,9 @@ impl MainWindow {
             state,
             sidebar,
             page,
+            tab: Tab::default(),
+            settings: None,
+            discover: None,
             images: HashMap::new(),
             dismissed_scan: None,
             scan_expanded: false,
@@ -75,6 +125,94 @@ impl MainWindow {
         };
         this.state_changed(cx);
         this
+    }
+
+    /// Disk usage is measured again on every visit, as games and other files grow meanwhile.
+    pub fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        match tab {
+            Tab::Settings => return self.show_settings(None, window, cx),
+            Tab::Discover => return self.show_discover(None, window, cx),
+            Tab::DiskUsage if self.tab != tab => self.state.update(cx, |state, cx| state.measure_disk(cx)),
+            _ => {}
+        }
+        self.switch(tab, cx);
+    }
+
+    /// Shows `tab`, dropping the views of the tabs left.
+    fn switch(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if tab != Tab::Settings {
+            self.settings = None;
+        }
+        if tab != Tab::Discover {
+            self.discover = None;
+        }
+        self.tab = tab;
+        cx.notify();
+    }
+
+    /// The Discover tab on `store`, else on the store it shows (or the last one).
+    pub fn show_discover(&mut self, store: Option<StoreSite>, window: &mut Window, cx: &mut Context<Self>) {
+        match (&self.discover, store) {
+            (Some(discover), Some(store)) => discover.update(cx, |discover, cx| discover.select(store, window, cx)),
+            (Some(_), None) => {}
+            (None, store) => self.discover = Some(discover::open(store, window, cx)),
+        }
+        self.switch(Tab::Discover, cx);
+    }
+
+    /// The Settings tab on `page`, else on the page it shows (or showed last).
+    pub fn show_settings(&mut self, page: Option<settings::Page>, window: &mut Window, cx: &mut Context<Self>) {
+        match (&self.settings, page) {
+            (Some(settings), Some(page)) => settings.update(cx, |settings, cx| settings.set_page(page, cx)),
+            (Some(_), None) => {}
+            (None, page) => self.settings = Some(settings::open(page, window, cx)),
+        }
+        self.switch(Tab::Settings, cx);
+    }
+
+    /// Opens a game's page from another tab.
+    pub fn show_game(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.select(Some(id), cx));
+        self.show_tab(Tab::Library, window, cx);
+    }
+
+    /// Steam's top bar: the window controls, then the tabs, Settings at the far end. The current
+    /// tab is underlined.
+    fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let tab = |tab: Tab| {
+            let current = tab == self.tab;
+            div()
+                .id(tab.title())
+                .flex()
+                .items_center()
+                .gap_2()
+                // Centres the label on the traffic lights: the underline takes 2px off the bottom.
+                .pt(px(4.))
+                .border_b_2()
+                .border_color(if current { theme.foreground } else { transparent_black() })
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if current { theme.foreground } else { theme.muted_foreground })
+                .when(!current, |this| this.cursor_pointer().hover(|style| style.text_color(theme.foreground)))
+                .child(common::icon(tab.icon(), 16.))
+                .child(tab.title())
+                .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
+        };
+        common::drag_strip("tab-bar", px(48.))
+            .flex()
+            .items_stretch()
+            .gap_6()
+            // Clears the traffic lights at (16, 18).
+            .pl(px(92.))
+            .pr_6()
+            .bg(theme.sidebar)
+            .border_b_1()
+            .border_color(theme.sidebar_border)
+            .child(tab(Tab::Library))
+            .child(tab(Tab::Discover))
+            .child(tab(Tab::DiskUsage))
+            .child(div().flex_1())
+            .child(tab(Tab::Settings))
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
@@ -274,26 +412,39 @@ fn dismiss(id: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, &mut Ap
 impl Render for MainWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (background, foreground) = (theme.background, theme.foreground);
+        let foreground = theme.foreground;
         let toasts = self.render_toasts(cx);
+        let content = match self.tab {
+            Tab::Library => div()
+                .size_full()
+                .flex()
+                .child(self.sidebar.clone())
+                .child(
+                    div().id("main-scroll").flex_1().min_w_0().h_full().overflow_y_scrollbar().child(self.page.clone()),
+                )
+                .into_any_element(),
+            Tab::DiskUsage => disk_usage::render(self.state.read(cx), cx),
+            Tab::Downloads => status_bar::page(self.state.read(cx), cx),
+            Tab::Discover => {
+                self.discover.clone().map(IntoElement::into_any_element).unwrap_or_else(|| Empty.into_any_element())
+            }
+            Tab::Settings => {
+                self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| Empty.into_any_element())
+            }
+        };
         div()
             .id("main-window")
             .relative()
             .size_full()
             .flex()
-            .bg(background)
+            .flex_col()
+            // No fill: the kit's root paints the background, once, so a see-through window
+            // stays as clear as its opacity.
             .text_color(foreground)
             .text_sm()
-            .child(self.sidebar.clone())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .relative()
-                    .child(div().id("main-scroll").size_full().overflow_y_scrollbar().child(self.page.clone()))
-                    .child(div().absolute().top_0().left_0().right_0().child(common::drag_strip("main-drag", px(48.)))),
-            )
-            .child(toasts)
+            .child(self.render_tabs(cx))
+            // Toasts sit inside the tab's area so they never cover the status bar.
+            .child(div().relative().flex_1().min_h_0().child(content).child(toasts))
+            .children(status_bar::render(self.state.read(cx), self.tab, cx))
     }
 }

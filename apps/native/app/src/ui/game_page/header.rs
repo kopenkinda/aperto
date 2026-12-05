@@ -99,7 +99,7 @@ impl GamePage {
         };
         let controls = div()
             .absolute()
-            .top(px(56.))
+            .top_4()
             .right(px(32.))
             .flex()
             .gap_2()

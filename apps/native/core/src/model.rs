@@ -93,8 +93,23 @@ pub struct Library {
     pub gog_user: Option<LegacyUser>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_colors: Option<IndexMap<String, TagColor>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<Collection>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// A named group of games in the sidebar, as in Steam: hand-picked `games`, or, with a
+/// `filter`, every game matching it (a dynamic collection).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collection {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub games: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Filters>,
 }
 
 /// Launch history length kept in library.json.
@@ -1289,7 +1304,8 @@ pub fn sort_games<'a>(games: impl IntoIterator<Item = &'a Game>, sort: Sort, lau
     keyed.into_iter().map(|(game, _)| game).collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Status {
     Favorite,
     Running,
@@ -1315,13 +1331,19 @@ impl Status {
     }
 }
 
-/// Library list filters: every tag and status must hold; any one kind.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Library list filters: every tag and status must hold; any one kind. Also a dynamic
+/// collection's rule.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Filters {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     /// Games with any of these are hidden.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub excluded_tags: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Kind>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub statuses: Vec<Status>,
 }
 

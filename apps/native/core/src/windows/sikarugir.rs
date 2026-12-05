@@ -37,8 +37,10 @@ pub fn list_wrappers() -> Vec<String> {
     wrappers
 }
 
-/// The CRLF batch file every wrapper launch runs.
-pub const BATCH: &str = "@echo off\r\ncd /d \"%APERTO_FOLDER%\"\r\n\"%APERTO_PROGRAM%\" %APERTO_ARGUMENTS%\r\n>\"%APERTO_STATUS%\" echo %ERRORLEVEL%\r\n";
+/// The CRLF batch file every wrapper launch runs. With `APERTO_BEPINEX` (the exe's name) it has
+/// Wine prefer the game's `winhttp.dll` through the registry: Wine reads WINEDLLOVERRIDES from the
+/// Mac-side environment, so setting it in the batch file would not reach the game.
+pub const BATCH: &str = "@echo off\r\ncd /d \"%APERTO_FOLDER%\"\r\nif defined APERTO_BEPINEX reg add \"HKCU\\Software\\Wine\\AppDefaults\\%APERTO_BEPINEX%\\DllOverrides\" /v winhttp /t REG_SZ /d native,builtin /f >nul\r\n\"%APERTO_PROGRAM%\" %APERTO_ARGUMENTS%\r\n>\"%APERTO_STATUS%\" echo %ERRORLEVEL%\r\n";
 
 /// `APERTO_FOLDER`, `APERTO_PROGRAM`, `APERTO_STATUS` (as `Z:\…`) and `APERTO_ARGUMENTS`
 /// (each quoted); an argument with `"` is refused.
@@ -76,7 +78,10 @@ pub fn launch_in_wrapper(core: &Aperto, game: &Game, wrapper: &str) -> Result<()
     }
     let status = core.data_dir.join(format!("sikarugir-{}.status", game.id));
     let _ = std::fs::remove_file(&status);
-    let env = wrapper_env(Path::new(&game.root), &executable, &game.flags, &status)?;
+    let mut env = wrapper_env(Path::new(&game.root), &executable, &game.flags, &status)?;
+    if crate::meta::bepinex::loads(game) {
+        env.push(("APERTO_BEPINEX".into(), executable.file_name().unwrap_or_default().to_string_lossy().into_owned()));
+    }
     let script = core.data_dir.join("sikarugir.bat");
     crate::store::atomic_write(&script, BATCH.as_bytes(), 0o600, None)?;
     let launcher = launcher(wrapper);

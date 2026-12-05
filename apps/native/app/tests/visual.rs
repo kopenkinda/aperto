@@ -21,7 +21,7 @@
 
 use aperto_app::state::AppState;
 use aperto_app::ui::game_page::DeleteMode;
-use aperto_app::ui::main_window::MainWindow;
+use aperto_app::ui::main_window::{MainWindow, Tab};
 use aperto_app::ui::settings::Page;
 use aperto_app::window::{self, Windows};
 use aperto_core::accounts::AccountState;
@@ -98,6 +98,92 @@ fn capture_every_state() {
         });
         None
     });
+    shoot("disk-usage", &|s| {
+        let main = s.main.clone();
+        s.with(|window, cx| main.update(cx, |main, cx| main.show_tab(Tab::DiskUsage, window, cx)));
+        s.wait("disk usage", 20, |s| s.read(|state| state.disk_usage.is_some() && !state.measuring_disk()));
+        None
+    });
+    shoot("translucent", &|s| {
+        s.with(|window, cx| {
+            aperto_app::theme::set_look(aperto_app::theme::Look { opacity: 0.5, ..Default::default() }, window, cx)
+        });
+        s.select("Lantern Story");
+        None
+    });
+    for (name, open) in [("status-bar", false), ("downloads", true)] {
+        shoot(name, &|s| {
+            s.command(|core| {
+                use aperto_core::stores::downloads::StoreDownload;
+                let download = |game_id: &str, title: &str, detail: &str, progress| StoreDownload {
+                    site: aperto_core::model::StoreSite::Itch,
+                    game_id: game_id.into(),
+                    title: title.into(),
+                    detail: detail.into(),
+                    progress,
+                };
+                let mut list = core.downloads.list.lock().unwrap();
+                list.push((
+                    download("1", "Lantern Story", "Downloading · 412 MB of 1.2 GB", Some(0.34)),
+                    Default::default(),
+                ));
+                list.push((download("2", "Moonlit Garden", "Waiting…", None), Default::default()));
+                drop(list);
+                core.changed();
+                Ok(())
+            });
+            s.select("Lantern Story");
+            if open {
+                let main = s.main.clone();
+                s.with(|window, cx| main.update(cx, |main, cx| main.show_tab(Tab::Downloads, window, cx)));
+            }
+            None
+        });
+    }
+    for (name, menu) in [("collections", false), ("collections-menu", true)] {
+        shoot(name, &|s| {
+            s.command(|core| {
+                use aperto_core::settings::create_collection;
+                let id = |name: &str| core.library().listed().find(|game| game.name == name).unwrap().id.clone();
+                create_collection(core, "Weekend", vec![id("Moonlit Garden"), id("Ashen Road")], None)?;
+                let horror = aperto_core::model::Filters { tags: vec!["horror".into()], ..Default::default() };
+                create_collection(core, "Horror", Vec::new(), Some(horror)).map(drop)
+            });
+            let row = s.select("Moonlit Garden");
+            if menu {
+                s.with(|window, cx| window.right_click(("game-row", row), cx));
+            }
+            None
+        });
+    }
+    shoot("mods-plugins", &|s| {
+        s.select("Lantern Story");
+        s.with(|window, cx| window.click("Mods", cx));
+        None
+    });
+    for (name, tab) in [("mods-overview", None), ("mods-bepinex", Some("Mods"))] {
+        shoot(name, &|s| {
+            let plugins = "BepInEx/plugins/";
+            let files =
+                ["XUnity.AutoTranslator/Core.dll", "XUnity.AutoTranslator/ExIni.dll", "Cheats.dll", "Old.dll.old"];
+            let mut files: Vec<String> = files.iter().map(|file| format!("{plugins}{file}")).collect();
+            files.extend(["BepInEx/core/".into(), "doorstop_config.ini".into()]);
+            ashen_road_copy(s, &files);
+            if let Some(tab) = tab {
+                s.with(|window, cx| window.click(tab, cx));
+            }
+            None
+        });
+    }
+    // A Unity game without BepInEx: Mono, then IL2CPP (`GameAssembly.dll`).
+    for (name, extra) in [("mods-install", None), ("mods-install-il2cpp", Some("GameAssembly.dll"))] {
+        shoot(name, &|s| {
+            let files = ["UnityPlayer.dll", "AshenRoad_Data/"].into_iter().chain(extra).map(String::from);
+            ashen_road_copy(s, &files.collect::<Vec<_>>());
+            s.with(|window, cx| window.click("Mods", cx));
+            None
+        });
+    }
     shoot("main-renpy", &|s| {
         s.select("Moonlit Garden");
         None
@@ -150,6 +236,7 @@ fn capture_every_state() {
     });
     for (name, page) in [
         ("settings-library", Page::Library),
+        ("settings-appearance", Page::Appearance),
         ("settings-links", Page::Links),
         ("settings-accounts", Page::Accounts),
         ("settings-apps", Page::Apps),
@@ -168,8 +255,9 @@ fn capture_every_state() {
             None
         });
     }
-    shoot("add-games", &|s| {
-        s.with(|window, cx| window.click("add-games", cx));
+    shoot("discover", &|s| {
+        s.cx.update(|cx| window::open_discover(None, cx));
+        s.settle();
         None
     });
     shoot("remove-dialog", &|s| {
@@ -305,6 +393,33 @@ fn shot(visual: &Path, out: &Path, name: &str, steps: &dyn Fn(&mut Session) -> O
     if reached { Ok(()) } else { Err(note) }
 }
 
+/// Points "Ashen Road" at a copy of its folder in the run with `files` added (a trailing `/`
+/// makes a folder), then shows it, so the shared fixture keeps no mod files.
+fn ashen_road_copy(s: &mut Session, files: &[String]) {
+    let (id, folder) = s.read(|state| {
+        let game = state.snapshot.library.games.iter().find(|game| game.name == "Ashen Road").unwrap();
+        (game.id.clone(), PathBuf::from(&game.folder))
+    });
+    let copy = aperto_core::store::data_dir().join("games/Ashen Road");
+    std::fs::create_dir_all(&copy).unwrap();
+    for file in ["AshenRoad.exe", "readme.txt"] {
+        std::fs::copy(folder.join(file), copy.join(file)).unwrap();
+    }
+    for file in files {
+        let path = copy.join(file);
+        if file.ends_with('/') {
+            std::fs::create_dir_all(&path).unwrap();
+        } else {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let data = if file == "doorstop_config.ini" { "[General]\nenabled = true\n" } else { "" };
+            std::fs::write(&path, data).unwrap();
+        }
+    }
+    s.command(move |core| aperto_core::library::relink(core, &id, &copy));
+    s.select("Ashen Road");
+    s.settle();
+}
+
 fn make_run(visual: &Path, name: &str) -> PathBuf {
     let output = std::process::Command::new(visual.join("fixture/make-run.sh")).arg(name).output().unwrap();
     assert!(output.status.success(), "make-run.sh {name} failed");
@@ -411,20 +526,28 @@ impl Session {
     }
 
     /// Clicks the game's sidebar row and returns its position.
+    /// Clicks the game's first sidebar row and returns its position. Rows are tried in order: a
+    /// game can show in several sections, so its place in the list is not its row's.
     fn select(&mut self, name: &str) -> usize {
-        let row = self
-            .read(|state| state.visible_games().iter().position(|game| game.name == name))
-            .unwrap_or_else(|| panic!("{name} is not listed"));
-        self.with(|window, cx| window.click(("game-row", row), cx));
-        let shown = self.read(|state| state.shown_game().map(|game| game.name.clone()));
-        assert_eq!(shown.as_deref(), Some(name));
+        let mut row = 0;
+        loop {
+            assert!(self.has_row(row), "{name} is not listed");
+            self.with(|window, cx| window.click(("game-row", row), cx));
+            if self.read(|state| state.shown_game().is_some_and(|game| game.name == name)) {
+                break;
+            }
+            row += 1;
+        }
         self.settle();
         row
     }
 
-    /// Settings over the main window, from its footer button, on `page`.
+    fn has_row(&mut self, row: usize) -> bool {
+        self.with(|window, _| window.try_find(("game-row", row)).is_some())
+    }
+
+    /// The Settings tab on `page`.
     fn settings(&mut self, page: Page) {
-        self.with(|window, cx| window.click("settings", cx));
         self.cx.update(|cx| window::open_settings(Some(page), cx));
         self.animate();
     }

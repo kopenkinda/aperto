@@ -80,8 +80,8 @@ pub struct Scans {
     pub last: Mutex<Option<ScanReport>>,
     /// Archives listed by the last scan (Press installed only).
     pub archives: Mutex<Vec<ArchivedEntry>>,
-    /// Archives being unarchived, so Quit asks first and cancels them.
-    pub unarchiving: Mutex<Vec<(PathBuf, crate::Cancel)>>,
+    /// Archives being unarchived, for the status bar and so Quit asks first and cancels them.
+    pub unarchiving: Mutex<Vec<(archives::Unarchiving, crate::Cancel)>>,
     /// Windows games whose exe icon was tried this session (tried once each).
     icon_attempts: Mutex<HashSet<String>>,
 }
@@ -97,6 +97,19 @@ impl Scans {
 
     pub fn archives(&self) -> Vec<ArchivedEntry> {
         self.archives.lock().unwrap().clone()
+    }
+
+    pub fn unarchiving(&self) -> Vec<archives::Unarchiving> {
+        self.unarchiving.lock().unwrap().iter().map(|(job, _)| job.clone()).collect()
+    }
+
+    /// "Stop" on an unarchive; it removes what it extracted so far.
+    pub fn stop_unarchive(&self, archive: &Path) {
+        for (job, cancel) in self.unarchiving.lock().unwrap().iter() {
+            if job.path == archive {
+                cancel.cancel();
+            }
+        }
     }
 }
 

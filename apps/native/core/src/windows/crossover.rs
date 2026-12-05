@@ -45,6 +45,8 @@ pub fn list_bottles() -> Option<Vec<String>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Run {
     Game,
+    /// A game that starts BepInEx, so Wine prefers the `winhttp.dll` beside it to its own.
+    GameWithBepInEx,
     Tool,
 }
 
@@ -53,9 +55,11 @@ pub enum Run {
 /// `--no-update` because updating a bottle resyncs CrossOver's Mac launchers in
 /// `~/Applications/CrossOver`, which macOS blocks as Aperto modifying other apps. A game keeps
 /// winemenubuilder off so it cannot add shortcuts or file associations to the bottle and the Mac.
+/// Overrides go in one `--dll` as a WINEDLLOVERRIDES list.
 pub fn wine_args(bottle: &str, args: &[String], run: Run) -> Vec<String> {
     let mode: &[&str] = match run {
         Run::Game => &["--dll", "winemenubuilder.exe=d"],
+        Run::GameWithBepInEx => &["--dll", "winemenubuilder.exe=d;winhttp=n,b"],
         Run::Tool => &["--no-gui", "--cx-app"],
     };
     ["--bottle", bottle, "--no-update"]
@@ -128,15 +132,39 @@ fn read_text(file: &Path) -> String {
 
 /// Whether `user.reg` text has Retina mode on in the Mac Driver section.
 pub fn retina_mode_in(user_reg: &str) -> bool {
-    static SECTION_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n(?:\s*\n|\[)").unwrap());
     static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?m)^"RetinaMode"="([^"]*)""#).unwrap());
-    let Some(header) = user_reg.find(r"[Software\\Wine\\Mac Driver]") else { return false };
-    let Some(line_end) = user_reg[header..].find('\n') else { return false };
-    let body = &user_reg[header + line_end + 1..];
-    // A section ends at a blank line or the next section's header.
-    let section = SECTION_END.find(body).map_or(body, |end| &body[..end.start()]);
+    let Some(section) = registry_section(user_reg, r"[Software\\Wine\\Mac Driver]") else { return false };
     // Wine reads the first letter: y, t, or 1 means on.
     VALUE.captures(section).is_some_and(|value| value[1].starts_with(['y', 'Y', 't', 'T', '1']))
+}
+
+/// The value lines under a `user.reg` section header, which end at a blank line or the next header.
+fn registry_section<'a>(user_reg: &'a str, header: &str) -> Option<&'a str> {
+    static SECTION_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n(?:\s*\n|\[)").unwrap());
+    let start = user_reg.find(header)?;
+    let line_end = user_reg[start..].find('\n')?;
+    let body = &user_reg[start + line_end + 1..];
+    Some(SECTION_END.find(body).map_or(body, |end| &body[..end.start()]))
+}
+
+/// Has the bottle prefer the `winhttp.dll` beside the game's exe, as CrossOver's Wine
+/// Configuration does per program. A Steam game is started by the bottle's Steam, which may
+/// already be running and never sees a launch's `--dll`, so this lives in the registry.
+fn prefer_game_winhttp(bottle: &str, game: &Game) -> Result<()> {
+    let executable = super::executable(game)?;
+    let name = executable.file_name().unwrap_or_default().to_string_lossy();
+    let key = format!("Software\\Wine\\AppDefaults\\{name}\\DllOverrides");
+    let header = format!("[{}]", key.replace('\\', "\\\\")).to_lowercase();
+    let user_reg = read_text(&bottles_folder().join(bottle).join("user.reg")).to_lowercase();
+    if registry_section(&user_reg, &header).is_some_and(|section| section.contains(r#""winhttp"="native,builtin""#)) {
+        return Ok(());
+    }
+    let change =
+        ["reg.exe", "add", &format!("HKCU\\{key}"), "/v", "winhttp", "/t", "REG_SZ", "/d", "native,builtin", "/f"];
+    if !run_tool(&wine_args(bottle, &change.map(String::from), Run::Tool), Duration::from_secs(60)) {
+        bail!("CrossOver could not set up BepInEx for this game.");
+    }
+    Ok(())
 }
 
 /// Runs a Windows game's .exe in a bottle as a tracked session (CrossOver "Run Command" style).
@@ -154,7 +182,11 @@ pub fn launch_in_bottle(core: &Aperto, game: &Game, bottle: &str) -> Result<()> 
         StartOptions {
             runtime: bottle.to_string(),
             program: PathBuf::from(WINE),
-            args: wine_args(bottle, &args, Run::Game),
+            args: wine_args(
+                bottle,
+                &args,
+                if crate::meta::bepinex::loads(game) { Run::GameWithBepInEx } else { Run::Game },
+            ),
             env: Vec::new(),
             sandbox: None,
             flags: None,
@@ -335,6 +367,12 @@ pub fn play_with_bottle_steam(core: &Aperto, game: &Game) -> Result<()> {
         bail!("Steam is no longer installed in the \"{}\" bottle.", steam.bottle);
     }
     prepare_bottle(core, game, &steam.bottle)?;
+    // Best effort: without it the game still starts, only without mods.
+    if crate::meta::bepinex::loads(game)
+        && let Err(error) = prefer_game_winhttp(&steam.bottle, game)
+    {
+        log::warn!("Could not set up BepInEx for {}: {error:#}", game.name);
+    }
     let mut flags = vec!["-applaunch".to_string(), steam.app_id.clone()];
     flags.extend(game.flags.iter().cloned());
     let run: Vec<String> = std::iter::once(steam.client.clone()).chain(flags.iter().cloned()).collect();
@@ -399,6 +437,11 @@ mod tests {
         let args = |run| wine_args("win11", &["a.exe".to_string()], run).join(" ");
         assert_eq!(args(Run::Game), "--bottle win11 --no-update --dll winemenubuilder.exe=d a.exe");
         assert_eq!(args(Run::Tool), "--bottle win11 --no-update --no-gui --cx-app a.exe");
+        // One `--dll`, in case CrossOver keeps only the last one.
+        assert_eq!(
+            args(Run::GameWithBepInEx),
+            "--bottle win11 --no-update --dll winemenubuilder.exe=d;winhttp=n,b a.exe"
+        );
     }
 
     #[test]

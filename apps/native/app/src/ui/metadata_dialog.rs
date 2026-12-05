@@ -515,7 +515,7 @@ fn sign_in_to_search(cx: &mut App) -> AnyElement {
         .child(widgets::muted(aperto_core::stores::f95::SIGN_IN_TO_SEARCH, cx))
         .child(Button::new("f95-sign-in").outline().label("Open Accounts").on_click(|_, window, cx| {
             window.close_dialog(cx);
-            super::settings::open(Some(super::settings::Page::Accounts), window, cx);
+            crate::window::open_settings(Some(super::settings::Page::Accounts), cx);
         }))
         .into_any_element()
 }

@@ -8,8 +8,6 @@ use aperto_core::Cancel;
 use aperto_core::library::LookAlike;
 use aperto_core::model;
 use aperto_core::scan::archives::{ArchivedEntry, PasswordNeeded};
-use aperto_core::task::Progress;
-use futures::StreamExt as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -22,7 +20,6 @@ use std::path::{Path, PathBuf};
 pub(super) struct ArchiveJob {
     archive: Option<PathBuf>,
     cancel: Cancel,
-    progress: Option<Progress>,
     error: Option<(PathBuf, String)>,
     /// The password field while 7zz asks, and its Return handler.
     password: Option<(Entity<InputState>, Subscription)>,
@@ -56,7 +53,8 @@ impl GamePage {
         let theme = cx.theme();
         let running = self.archive.archive.as_deref() == Some(entry.path.as_path());
         let other = self.archive.archive.is_some() && !running;
-        let progress = self.archive.progress.clone().filter(|_| running);
+        let progress = self.state.read(cx).snapshot.unarchiving.iter().find(|job| job.path == entry.path);
+        let progress = progress.map(|job| job.progress.clone());
         let error = self.archive.error.clone().filter(|(path, _)| *path == entry.path).map(|(_, error)| error);
         let path = entry.path.clone();
         let file: SharedString = entry.path.to_string_lossy().into_owned().into();
@@ -215,35 +213,15 @@ impl GamePage {
         }
         let cancel = Cancel::new();
         self.archive = ArchiveJob { archive: Some(archive.clone()), cancel: cancel.clone(), ..Default::default() };
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Progress>();
         let path = archive.clone();
         let task = self.state.update(cx, |state, cx| {
             state.command(cx, move |core| {
-                let folder = aperto_core::scan::archives::unarchive(
-                    core,
-                    &path,
-                    password.as_deref(),
-                    &cancel,
-                    &move |progress| {
-                        let _ = tx.unbounded_send(progress);
-                    },
-                )?;
+                let folder = aperto_core::scan::archives::unarchive(core, &path, password.as_deref(), &cancel)?;
                 Ok(game_in(core, &folder))
             })
         });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            while let Some(progress) = rx.next().await {
-                if this
-                    .update(cx, |this, cx| {
-                        this.archive.progress = Some(progress);
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.archive = ArchiveJob::default();

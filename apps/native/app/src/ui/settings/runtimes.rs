@@ -2,7 +2,7 @@
 //! Epic games (spec: ui-settings.md §2.5).
 
 use super::Settings;
-use super::common::{self, Choice, Groups};
+use super::common::{Choice, Groups};
 use super::widgets::{self, count};
 use crate::theme::Type as _;
 use crate::ui::common::Button;
@@ -84,9 +84,7 @@ impl Settings {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .py(px(6.))
-                    .pr_2()
-                    .pl_4()
+                    .py_1()
                     .child(Spinner::new().small())
                     .child(
                         div()
@@ -143,8 +141,6 @@ impl Settings {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .px_4()
-                .py_3()
                 .child(div().flex().items_center().gap_2().child(install))
                 .child(div().type_xs().text_color(cx.theme().muted_foreground).child(widgets::hint(
                     "Official macOS ARM64 builds, verified before installing. New games use the newest one.",
@@ -179,10 +175,10 @@ impl Settings {
             cx,
         );
         vec![
-            common::section("NW.js", rows, cx).into_any_element(),
-            common::section("Ren'Py", renpy, cx).into_any_element(),
-            common::section("RPG Maker XP–VX Ace", rgss, cx).into_any_element(),
-            common::section("Epic Games", epic, cx).into_any_element(),
+            widgets::group("NW.js", rows, cx).into_any_element(),
+            widgets::group("Ren'Py", renpy, cx).into_any_element(),
+            widgets::group("RPG Maker XP–VX Ace", rgss, cx).into_any_element(),
+            widgets::group("Epic Games", epic, cx).into_any_element(),
         ]
     }
 
@@ -228,7 +224,7 @@ impl Settings {
                 Some(list) if list.is_empty() => format!("Nothing downloaded yet. {hint}"),
                 Some(_) => hint.to_string(),
             };
-            rows.push(div().px_4().py_3().type_xs().text_color(muted).child(widgets::hint(text)).into_any_element());
+            rows.push(div().type_xs().text_color(muted).child(widgets::hint(text)).into_any_element());
         }
         rows
     }
@@ -282,5 +278,5 @@ impl Settings {
 }
 
 fn row() -> Div {
-    div().flex().items_center().gap_3().py(px(6.)).pr_2().pl_4()
+    div().flex().items_center().gap_3().py_1()
 }

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 
-/// A download in the toolbar ring and Add games list.
+/// A download in the status bar and Discover.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoreDownload {
     pub site: StoreSite,
@@ -94,7 +94,7 @@ pub fn download_owned(core: &Aperto, store: StoreSite, id: &str) -> Result<()> {
     }
 }
 
-/// Runs `work` as a download of `game` in the toolbar ring and Add games list, which Stop
+/// Runs `work` as a download of `game` in the status bar and Discover, which Stop
 /// cancels; a second download of the same game is refused. Stopped: `Err(Cancelled)`.
 fn tracked<T>(core: &Aperto, game: &OwnedGame, work: impl FnOnce(&Cancel, OnProgress) -> Result<T>) -> Result<T> {
     let (site, game_id) = (game.site, game.game_id.clone());
