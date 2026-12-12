@@ -21,7 +21,9 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, VirtualListScrollHandle, v_virtual_list};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, VirtualListScrollHandle, WindowExt as _, v_virtual_list,
+};
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1009,6 +1011,11 @@ fn game_menu(
         );
     }
     menu.separator()
+        .item(item("Check for Updates", common::icon(Hugeicon::Refresh, 16.), false).on_click(menu_action(
+            sidebar,
+            id,
+            |this, id, window, cx| this.check_updates(id, window, cx),
+        )))
         .item(item("Create Shortcut", common::icon(Hugeicon::DashboardSquareAdd, 16.), false).on_click(menu_action(
             sidebar,
             id,
@@ -1083,6 +1090,35 @@ fn menu_action(
 }
 
 impl Sidebar {
+    /// "Check for Updates": asks the game's linked sites now and says what they answered (the
+    /// status bar shows the check while it runs).
+    fn check_updates(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.state.read(cx).snapshot.game(&id).map(|game| game.name.clone()) else { return };
+        let handle = window.window_handle();
+        self.run(
+            cx,
+            move |core| {
+                let update = aperto_core::meta::updates::check_game(core, &id)?;
+                Ok((update, core.game(&id).is_ok_and(|game| model::update_available(&game))))
+            },
+            move |_, (update, available), cx| {
+                let note = match update {
+                    Some(update) if available => {
+                        format!(
+                            "{name} {} is out; this copy is {}.",
+                            update.latest,
+                            update.installed.unwrap_or_default()
+                        )
+                    }
+                    Some(update) if update.installed.is_some() => format!("{name} is up to date."),
+                    Some(update) => format!("{name} {} is the latest; this copy's version is unknown.", update.latest),
+                    None => format!("No version found for {name}. Aperto checks games linked to F95zone or itch.io."),
+                };
+                handle.update(cx, |_, window, cx| window.push_notification(note, cx)).ok();
+            },
+        );
+    }
+
     /// "Remove from Library…" / "Delete from Disk…": select the game; its page confirms.
     fn request_delete(&mut self, id: String, mode: DeleteMode, window: &mut Window, cx: &mut Context<Self>) {
         self.select(id.clone(), cx);

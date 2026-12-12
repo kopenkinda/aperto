@@ -76,10 +76,23 @@ pub fn check_updates(core: &Aperto) -> Result<()> {
             return Ok(());
         }
     };
-    let result = check(core);
+    let result = check(core, None);
     *core.updates.progress.lock().unwrap() = None;
     core.changed();
     result
+}
+
+/// Checks one game now, as the full check would (name match, linked thread, itch.io page), after
+/// any check already running. Gives what it learned: `None` when no site told a version (not
+/// linked, adult content off, or signed out of itch.io).
+pub fn check_game(core: &Aperto, id: &str) -> Result<Option<Update>> {
+    let _run = core.updates.running.lock().unwrap_or_else(PoisonError::into_inner);
+    let started = model::now_iso();
+    let result = check(core, Some(id));
+    *core.updates.progress.lock().unwrap() = None;
+    core.changed();
+    result?;
+    Ok(core.game(id)?.update.filter(|update| update.checked_at >= started))
 }
 
 /// Listed games linked to itch.io, with their page and kind, when an itch.io account is signed in
@@ -98,8 +111,10 @@ fn itch_games(core: &Aperto) -> Vec<(String, String, String, Kind)> {
     })
 }
 
-fn check(core: &Aperto) -> Result<()> {
+/// Checks every listed game, or only the game `only`.
+fn check(core: &Aperto, only: Option<&str>) -> Result<()> {
     let library = core.library();
+    let wanted = |game: &&Game| only.is_none_or(|id| game.id == id);
     // F95zone updates come only with adult content on; itch.io ones regardless.
     let adult = library.adult();
     // Versions already known to be newer, so only updates found by this check are announced.
@@ -109,21 +124,24 @@ fn check(core: &Aperto) -> Result<()> {
         .collect();
     let unlinked: Vec<&Game> = library
         .listed()
+        .filter(wanted)
         .filter(|game| adult && game.link(Site::F95).is_none() && !super::linking::f95_unlinked(game))
         .collect();
     let mut seen = HashSet::new();
     let threads: Vec<String> = library
         .listed()
-        .filter(|_| adult)
+        .filter(|game| adult && wanted(game))
         .filter_map(|game| game.link(Site::F95).map(|link| link.id.clone()))
         .filter(|id| seen.insert(id.clone()))
         .collect();
     // The game each thread belongs to, so the status bar can say which one is checked.
     let thread_games: HashMap<&str, &str> = library
         .listed()
+        .filter(wanted)
         .filter_map(|game| game.link(Site::F95).map(|link| (link.id.as_str(), game.name.as_str())))
         .collect();
-    let itch_games = itch_games(core);
+    let mut itch_games = itch_games(core);
+    itch_games.retain(|(id, ..)| only.is_none_or(|only| id == only));
     let total = unlinked.len() + threads.len() + itch_games.len();
     let progress = |checked: usize, game: Option<&str>| {
         let game = game.map(String::from);
@@ -187,7 +205,7 @@ fn check(core: &Aperto) -> Result<()> {
             let itch = itch_versions.get(&game.id).cloned();
             record(game, itch, f95.cloned());
         }
-        if failure.is_none() {
+        if failure.is_none() && only.is_none() {
             library.updates_checked_at = Some(now.clone());
         }
         Ok(())
