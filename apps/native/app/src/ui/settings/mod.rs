@@ -20,6 +20,7 @@ use aperto_core::{Aperto, accounts::AccountState, scan, settings};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::select::{Select, SelectEvent};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
@@ -144,6 +145,9 @@ pub struct Settings {
     /// Not searched yet: the field holds its place in the header.
     search: Entity<InputState>,
     accounts: Vec<Entity<AccountRow>>,
+    /// The next keystroke becomes the private collections shortcut (the main window passes it
+    /// to [`Settings::record`]).
+    pub recording: bool,
     /// Held while no control has focus, so Tab still reaches the controls.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -243,6 +247,7 @@ impl Settings {
             opacity,
             search,
             accounts,
+            recording: false,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -254,6 +259,7 @@ impl Settings {
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.save_hooks(cx);
         self.page = page;
+        self.recording = false;
         if let Some(core) = &self.core {
             crate::prefs::update(&core.data_dir, |prefs| prefs.settings_page = Some(page.key().into()));
         }
@@ -364,6 +370,27 @@ impl Settings {
         for index in 0..self.hooks.len() {
             self.save_hook(index, cx);
         }
+    }
+
+    /// The keystroke typed while the private collections shortcut is asked for. Escape keeps the
+    /// old one; a keystroke without ⌘, ⌃ or ⌥ would fire while typing, so the question stays.
+    pub fn record(&mut self, typed: &Keystroke, cx: &mut Context<Self>) {
+        let modifiers = typed.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.alt {
+            let shortcut = Keystroke { modifiers, key: typed.key.clone(), key_char: None };
+            if let Some(core) = &self.core {
+                let text = shortcut.unparse(OperatingSystem::Mac);
+                crate::prefs::update(&core.data_dir, |prefs| prefs.private_shortcut = Some(text));
+            }
+            self.state.update(cx, |state, cx| {
+                state.private_shortcut = shortcut;
+                cx.notify();
+            });
+        } else if typed.key != "escape" {
+            return;
+        }
+        self.recording = false;
+        cx.notify();
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
@@ -626,6 +653,33 @@ impl Settings {
                 Some(hint(
                     "Aperto adds the NW.js, Ren'Py, RPG Maker XP–VX Ace, Windows, and Mac games in this folder when it opens and when you come back to it. Copies of a game you already have are skipped; other versions are added separately.",
                 )),
+                cx,
+            )],
+            cx,
+        ));
+
+        let recording = self.recording;
+        let shortcut = Button::new("private-shortcut")
+            .outline()
+            .label(if recording {
+                "Type a shortcut".into()
+            } else {
+                Kbd::format(&self.state.read(cx).private_shortcut)
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.recording = !this.recording;
+                cx.notify();
+            }));
+        sections.push(widgets::group(
+            "Private collections",
+            vec![row(
+                "Shortcut to show or hide them",
+                shortcut,
+                Some(hint(if recording {
+                    "Type the new shortcut, with ⌘, ⌃ or ⌥ in it. Esc keeps the current one."
+                } else {
+                    "A collection you mark Private in its right-click menu is left out of Aperto along with its games, until you press this shortcut. They are hidden again each time Aperto opens."
+                })),
                 cx,
             )],
             cx,

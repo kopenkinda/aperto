@@ -156,6 +156,24 @@ fn capture_every_state() {
             None
         });
     }
+    // Private collections in sight: the chip beside Settings, and the heading's menu.
+    for (name, menu) in [("collections-private", false), ("collections-private-menu", true)] {
+        shoot(name, &|s| {
+            s.command(|core| {
+                use aperto_core::settings::{create_collection, set_collection_private};
+                let id = |name: &str| core.library().listed().find(|game| game.name == name).unwrap().id.clone();
+                let weekend = create_collection(core, "Weekend", vec![id("Moonlit Garden"), id("Ashen Road")], None)?;
+                set_collection_private(core, &weekend, true)
+            });
+            let state = s.state.clone();
+            s.with(|_, cx| state.update(cx, |state, cx| state.show_private(true, cx)));
+            if menu {
+                let weekend = s.read(|state| state.snapshot.library.collections[0].id.clone());
+                s.with(|window, cx| window.right_click(gpui_kit::ElementId::Name(weekend.into()), cx));
+            }
+            None
+        });
+    }
     shoot("mods-plugins", &|s| {
         s.select("Lantern Story");
         s.with(|window, cx| window.click("Mods", cx));

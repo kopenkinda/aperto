@@ -10,6 +10,7 @@ use crate::scan::ScanReport;
 use crate::scan::archives::{ArchivedEntry, Unarchiving};
 use crate::stores::downloads::StoreDownload;
 use crate::windows::{crossover, sikarugir};
+use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Clone, Debug, Default)]
@@ -42,6 +43,11 @@ pub struct Snapshot {
     /// Archives at the top of the games folder that can be unarchived (only with Press).
     pub archives: Vec<ArchivedEntry>,
     pub unarchiving: Vec<Unarchiving>,
+    /// Games in a private collection, removed ones included. [`Snapshot::hide_private`] takes
+    /// them out; the list stays.
+    pub private_games: HashSet<String>,
+    /// [`Snapshot::hide_private`] ran: the same revision then holds fewer games and collections.
+    pub private_hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +74,21 @@ impl Snapshot {
 
     pub fn is_missing(&self, id: &str) -> bool {
         self.missing.iter().any(|missing| missing == id)
+    }
+
+    /// Takes private collections and their games out, as if the library never had them, so no
+    /// view has to know about them.
+    pub fn hide_private(&mut self) {
+        let private = &self.private_games;
+        if let Some(check) = &mut self.checking_updates {
+            let hidden =
+                |name: &String| self.library.games.iter().any(|game| private.contains(&game.id) && game.name == *name);
+            check.game = check.game.take().filter(|name| !hidden(name));
+        }
+        self.library.games.retain(|game| !private.contains(&game.id));
+        self.library.collections.retain(|collection| !collection.private);
+        self.removed_games.retain(|game| !private.contains(&game.id));
+        self.private_hidden = true;
     }
 
     pub fn account(&self, store: StoreSite) -> AccountState {
@@ -101,13 +122,18 @@ pub(crate) fn snapshot(core: &Aperto) -> Snapshot {
             artwork: game.artwork.clone(),
         })
         .collect();
+    let missing: Vec<String> =
+        library.listed().filter(|game| !check_file(game).exists()).map(|game| game.id.clone()).collect();
+    let running = core.sessions.running();
+    let private_games = library.private_games(&running, &missing);
     library.games.retain(|game| !game.removed);
-    let missing = library.games.iter().filter(|game| !check_file(game).exists()).map(|game| game.id.clone()).collect();
     Snapshot {
         revision,
         missing,
         removed_games,
-        running: core.sessions.running(),
+        private_games,
+        private_hidden: false,
+        running,
         preparing: core.sessions.preparing(),
         runtime_downloads: core.runtime_downloads.list(),
         store_downloads: core.downloads.list(),

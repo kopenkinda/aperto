@@ -18,8 +18,11 @@ use gpui_kit::{prelude::*, *};
 pub fn ask(thread: String, details: Option<Details>, cx: &mut App) {
     crate::window::with_main_window(cx, move |window, cx| {
         // From core, not the snapshot, which may not be read yet when a link starts Aperto.
-        let library = AppState::global(cx).read(cx).core.as_ref().map(|core| core.library()).unwrap_or_default();
-        let mut games: Vec<_> = library.listed().collect();
+        let state = AppState::global(cx).read(cx);
+        let library = state.core.as_ref().map(|core| core.library()).unwrap_or_default();
+        // Private games are not offered while they are hidden.
+        let private = if state.private_shown { Default::default() } else { library.private_games(&[], &[]) };
+        let mut games: Vec<_> = library.listed().filter(|game| !private.contains(&game.id)).collect();
         games.sort_by_cached_key(|game| game.name.to_lowercase());
         let likely = details
             .as_ref()

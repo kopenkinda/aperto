@@ -99,7 +99,7 @@ pub fn create_collection(core: &Aperto, name: &str, games: Vec<String>, filter: 
     let name = collection_name(name)?;
     let id = uuid::Uuid::new_v4().to_string();
     core.store.update(|library| {
-        library.collections.push(Collection { id: id.clone(), name, games, filter });
+        library.collections.push(Collection { id: id.clone(), name, games, filter, private: false });
         Ok(())
     })?;
     Ok(id)
@@ -110,6 +110,16 @@ pub fn rename_collection(core: &Aperto, id: &str, name: &str) -> Result<()> {
     core.store.update(|library| {
         if let Some(collection) = library.collections.iter_mut().find(|collection| collection.id == id) {
             collection.name = name;
+        }
+        Ok(())
+    })
+}
+
+/// A private collection and its games stay out of sight until the app shows private collections.
+pub fn set_collection_private(core: &Aperto, id: &str, private: bool) -> Result<()> {
+    core.store.update(|library| {
+        if let Some(collection) = library.collections.iter_mut().find(|collection| collection.id == id) {
+            collection.private = private;
         }
         Ok(())
     })
