@@ -576,6 +576,7 @@ hugeicons! {
     Unavailable = "unavailable",
     Undo02 = "undo-02",
     UserCircle = "user-circle",
+    View = "view",
 }
 
 /// The Lucide icons gpui-kit's components draw (select chevron, dialog close, checkbox tick,

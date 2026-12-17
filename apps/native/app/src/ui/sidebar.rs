@@ -77,12 +77,13 @@ impl Row {
 }
 
 /// Everything the rows and the folder-size key are built from. The library changes only with
-/// the store's revision; running, missing and archives change without it. The selection is
-/// left out, so clicking a row does not rebuild the list.
+/// the store's revision and with private games hidden or shown; running, missing and archives
+/// change without it. The selection is left out, so clicking a row does not rebuild the list.
 #[derive(PartialEq)]
 struct RowsKey {
     loaded: bool,
     revision: u64,
+    private_hidden: bool,
     running: Vec<String>,
     missing: Vec<String>,
     archives: Vec<PathBuf>,
@@ -98,6 +99,7 @@ impl RowsKey {
         Self {
             loaded: state.loaded,
             revision: snapshot.revision,
+            private_hidden: snapshot.private_hidden,
             running: snapshot.running.clone(),
             missing: snapshot.missing.clone(),
             archives: snapshot.archives.iter().map(|entry| entry.path.clone()).collect(),
@@ -359,6 +361,7 @@ impl Sidebar {
                     let weak = cx.entity().downgrade();
                     let heading = div()
                         .id(ElementId::Name(key.clone()))
+                        .test_support()
                         .h(row.height())
                         .w_full()
                         .px_2()
@@ -387,8 +390,8 @@ impl Sidebar {
                         .when_some(drop_into.clone(), |this, target| self.drop_target(this, target, cx));
                     if collection {
                         heading
-                            .context_menu(move |menu, _, _| {
-                                super::collections::heading_menu(menu, &weak, &menu_key, &name)
+                            .context_menu(move |menu, _, cx| {
+                                super::collections::heading_menu(menu, &weak, &menu_key, &name, cx)
                             })
                             .into_any_element()
                     } else {
@@ -713,9 +716,8 @@ fn rows(state: &AppState) -> (Vec<Row>, usize) {
     let visible = state.visible_games();
     let collections = super::collections::sorted(&snapshot.library.collections);
     let now = model::now_ms();
-    let member = |collection: &model::Collection, game: &model::Game| match &collection.filter {
-        Some(filter) => model::matches_game(game, filter, "", &snapshot.running, &snapshot.missing, now),
-        None => collection.games.contains(&game.id),
+    let member = |collection: &model::Collection, game: &model::Game| {
+        collection.contains(game, &snapshot.running, &snapshot.missing, now)
     };
     // Steam's sections: Favorites, each collection, then the games in none of them. A game can
     // be in several. Without collections, headings show only when both kinds of game do.

@@ -181,3 +181,103 @@ async fn opening_the_tag_filter_lets_you_type_a_search_at_once(cx: &mut TestAppC
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn a_private_collection_and_its_games_stay_out_until_the_shortcut_shows_them(cx: &mut TestAppContext) {
+    let (_dir, state, window) = open(cx);
+    let core = state.read_with(cx, |state, _| state.core.clone().unwrap());
+    let ember = "6a1f0d3e-58a4-4d8f-9a55-2b8f8f2b7c11".to_string();
+    let secret = aperto_core::settings::create_collection(&core, "Secret", vec![ember], None).unwrap();
+    aperto_core::settings::set_collection_private(&core, &secret, true).unwrap();
+    cx.run_until_parked();
+    let listed = |cx: &mut TestAppContext| {
+        state.read_with(cx, |state, _| {
+            let games = state.snapshot.library.games.iter().map(|game| game.name.clone()).collect::<Vec<_>>();
+            (games, state.snapshot.library.collections.len())
+        })
+    };
+    let chip = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("private-shown").is_some()
+        })
+        .unwrap()
+    };
+    assert_eq!(listed(cx), (vec!["Moon Road".to_string()], 0));
+    assert!(!chip(cx));
+
+    cx.simulate_keystrokes(window, "cmd-shift-p");
+    cx.run_until_parked();
+    assert_eq!(listed(cx), (vec!["Moon Road".to_string(), "Ember".to_string()], 1));
+    assert!(chip(cx));
+
+    // The chip hides them again at once, without waiting for the next snapshot.
+    cx.update_window(window, |_, window, cx| {
+        use gpui_kit::{InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+        let position = window.find("private-shown").bounds().center();
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+        window.dispatch_event(down.to_platform_input(), cx);
+        window.dispatch_event(MouseUpEvent { button, position, modifiers, click_count: 1 }.to_platform_input(), cx);
+    })
+    .unwrap();
+    assert_eq!(listed(cx), (vec!["Moon Road".to_string()], 0));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("private-shown").is_none());
+        assert!(window.try_find(("game-row", 1usize)).is_none());
+    })
+    .unwrap();
+
+    // Hiding closes an open dialog, which may name a private game.
+    cx.simulate_keystrokes(window, "cmd-shift-p");
+    cx.update(|cx| aperto_app::ui::f95_link::ask("1".into(), None, cx));
+    cx.run_until_parked();
+    let dialog = |cx: &mut TestAppContext| {
+        use gpui_kit::component::WindowExt as _;
+        cx.update_window(window, |_, window, cx| window.has_active_dialog(cx)).unwrap()
+    };
+    assert!(dialog(cx));
+    cx.simulate_keystrokes(window, "cmd-shift-p");
+    assert!(!dialog(cx));
+    assert_eq!(listed(cx), (vec!["Moon Road".to_string()], 0));
+    cx.run_until_parked();
+
+    // Settings assigns another shortcut: the keystroke typed there becomes it without acting.
+    cx.update(|cx| window::open_settings(Some(aperto_app::ui::settings::Page::Library), cx));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("private-shortcut", cx);
+    })
+    .unwrap();
+    for (keys, shown) in [("cmd-alt-k", false), ("cmd-shift-p", false), ("cmd-alt-k", true)] {
+        cx.simulate_keystrokes(window, keys);
+        cx.run_until_parked();
+        assert_eq!(state.read_with(cx, |state, _| state.private_shown), shown, "after {keys}");
+    }
+}
+
+#[gpui_kit::test]
+async fn confirming_remove_takes_the_game_it_was_asked_about_out_of_the_library(cx: &mut TestAppContext) {
+    use aperto_app::ui::{game_page::DeleteMode, main_window::MainWindow};
+    let (_dir, state, window) = open(cx);
+    let core = state.read_with(cx, |state, _| state.core.clone().unwrap());
+    cx.update_window(window, |_, window, cx| {
+        let root = window.root::<gpui_kit::base::Root>().flatten().unwrap();
+        let main = root.read(cx).view().clone().downcast::<MainWindow>().ok().unwrap();
+        let (page, ember) = (main.read(cx).page.clone(), "6a1f0d3e-58a4-4d8f-9a55-2b8f8f2b7c11");
+        page.update(cx, |page, cx| page.request_delete(ember.into(), DeleteMode::Remove, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("confirm-delete", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let names: Vec<String> = core.library().listed().map(|game| game.name.clone()).collect();
+    assert_eq!(names, ["Moon Road"]);
+}

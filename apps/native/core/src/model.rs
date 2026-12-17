@@ -110,6 +110,19 @@ pub struct Collection {
     pub games: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<Filters>,
+    /// Kept out of sight, with its games, until the app is asked to show private collections.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
+}
+
+impl Collection {
+    /// Whether `game` is in the collection: picked by hand, or matching its filter.
+    pub fn contains(&self, game: &Game, running: &[String], missing: &[String], now: i64) -> bool {
+        match &self.filter {
+            Some(filter) => matches_game(game, filter, "", running, missing, now),
+            None => self.games.contains(&game.id),
+        }
+    }
 }
 
 /// Launch history length kept in library.json.
@@ -524,6 +537,14 @@ impl Library {
     /// Games in the list (not removed).
     pub fn listed(&self) -> impl Iterator<Item = &Game> {
         self.games.iter().filter(|game| !game.removed)
+    }
+
+    /// Ids of the games in a private collection, removed games included.
+    pub fn private_games(&self, running: &[String], missing: &[String]) -> HashSet<String> {
+        let now = now_ms();
+        let private: Vec<&Collection> = self.collections.iter().filter(|collection| collection.private).collect();
+        let games = self.games.iter().filter(|game| private.iter().any(|c| c.contains(game, running, missing, now)));
+        games.map(|game| game.id.clone()).collect()
     }
 
     pub fn adult(&self) -> bool {

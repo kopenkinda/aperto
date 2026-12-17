@@ -4,6 +4,7 @@
 
 use super::common::{self, Button, Hugeicon};
 use super::sidebar::Sidebar;
+use crate::state::AppState;
 use aperto_core::model::{Collection, Filters, compare_text};
 use aperto_core::settings;
 use gpui_kit::component::WindowExt as _;
@@ -66,10 +67,19 @@ pub fn add_to_menu(
     )
 }
 
-/// A collection heading's right-click menu: Rename and Delete.
-pub fn heading_menu(menu: PopupMenu, sidebar: &WeakEntity<Sidebar>, collection: &str, name: &str) -> PopupMenu {
-    let (rename, delete) = ((sidebar.clone(), collection.to_string()), (sidebar.clone(), collection.to_string()));
+/// A collection heading's right-click menu: Rename, Private and Delete.
+pub fn heading_menu(
+    menu: PopupMenu,
+    sidebar: &WeakEntity<Sidebar>,
+    collection: &str,
+    name: &str,
+    cx: &App,
+) -> PopupMenu {
+    let target = (sidebar.clone(), collection.to_string());
+    let (rename, private, delete) = (target.clone(), target.clone(), target);
     let name = name.to_string();
+    let collections = &AppState::global(cx).read(cx).snapshot.library.collections;
+    let is_private = collections.iter().any(|found| found.id == collection && found.private);
     menu.min_w(px(200.))
         .item(PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
             let (sidebar, collection) = rename.clone();
@@ -77,6 +87,13 @@ pub fn heading_menu(menu: PopupMenu, sidebar: &WeakEntity<Sidebar>, collection: 
                 let collection = collection.clone();
                 act(&sidebar, cx, move |core| settings::rename_collection(core, &collection, &name));
             });
+        }))
+        .item(PopupMenuItem::new("Private").checked(is_private).on_click(move |_, _, cx| {
+            let (sidebar, collection) = private.clone();
+            // A collection made private stays in sight, under the tab bar's chip, rather than
+            // vanishing with its games before the shortcut that brings it back is known.
+            AppState::global(cx).update(cx, |state, cx| state.show_private(true, cx));
+            act(&sidebar, cx, move |core| settings::set_collection_private(core, &collection, !is_private));
         }))
         .item(PopupMenuItem::new("Delete collection").on_click(move |_, _, cx| {
             let (sidebar, collection) = delete.clone();

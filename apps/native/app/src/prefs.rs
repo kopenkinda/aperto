@@ -15,6 +15,8 @@ pub struct Prefs {
     pub look: Look,
     /// [`crate::state::AppState::collapsed`].
     pub collapsed: Vec<String>,
+    /// [`crate::state::AppState::private_shortcut`] (`cmd-shift-p`); `None` is the default one.
+    pub private_shortcut: Option<String>,
 }
 
 const ORDERS: [(SortOrder, &str); 4] = [
@@ -40,6 +42,7 @@ pub fn load(data_dir: &Path) -> Prefs {
             ratings: value["crossoverRatings"].as_bool().unwrap_or(true),
         },
         collapsed: serde_json::from_value(value["collapsedSections"].clone()).unwrap_or_default(),
+        private_shortcut: value["privateShortcut"].as_str().map(String::from),
     }
 }
 
@@ -56,6 +59,7 @@ pub fn save(data_dir: &Path, prefs: &Prefs) {
         "discoverFeatured": prefs.look.featured,
         "crossoverRatings": prefs.look.ratings,
         "collapsedSections": prefs.collapsed,
+        "privateShortcut": prefs.private_shortcut,
     });
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     if let Err(error) = aperto_core::store::atomic_write(&data_dir.join("ui.json"), text.as_bytes(), 0o644, None) {

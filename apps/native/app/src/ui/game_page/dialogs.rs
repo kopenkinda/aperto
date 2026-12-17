@@ -151,6 +151,7 @@ impl GamePage {
     pub(super) fn open_confirm(&mut self, mode: DeleteMode, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm = mode;
         self.delete_data = false;
+        let opened = self.game_id.clone();
         let page = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, window, cx| {
             let Some(this) = page.upgrade() else { return dialog };
@@ -168,7 +169,7 @@ impl GamePage {
             let folder = this_ref.trash_folder.clone().filter(|_| trash);
             let nwjs_remove = game.kind() == Kind::Nwjs && !trash;
             let delete_data = this_ref.delete_data;
-            let (tick, confirm) = (page.clone(), page.clone());
+            let (tick, confirm, opened) = (page.clone(), page.clone(), opened.clone());
             let theme = cx.theme();
             let title = if trash { format!("Delete {}?", game.name) } else { format!("Remove {}?", game.name) };
             common::dialog(dialog, title, cx)
@@ -226,7 +227,15 @@ impl GamePage {
                                 })
                                 .disabled(busy)
                                 .on_click(move |_, window, cx| {
-                                    confirm.update(cx, |this, cx| this.remove(window, cx)).ok();
+                                    // Only the game the question was about, not one shown in
+                                    // its place since (its private collection was hidden).
+                                    confirm
+                                        .update(cx, |this, cx| {
+                                            if this.game_id == opened {
+                                                this.remove(window, cx);
+                                            }
+                                        })
+                                        .ok();
                                 }),
                         ),
                 )

@@ -6,7 +6,7 @@
 use crate::Aperto;
 use crate::error::{Result, bail};
 use crate::model::Kind;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// What a component is needed by.
@@ -159,10 +159,13 @@ impl DiskUsage {
     }
 }
 
-/// Measures with `du -sk`, which is far faster than walking the folders here.
-pub fn disk_usage(core: &Aperto) -> Result<DiskUsage> {
-    let folders: Vec<(String, String)> =
-        core.store.read(|library| library.games.iter().map(|game| (game.id.clone(), game.folder.clone())).collect());
+/// Measures with `du -sk`, which is far faster than walking the folders here. Games in `skip`
+/// are left out, so their bytes count as the disk's other files.
+pub fn disk_usage(core: &Aperto, skip: &HashSet<String>) -> Result<DiskUsage> {
+    let folders: Vec<(String, String)> = core.store.read(|library| {
+        let games = library.games.iter().filter(|game| !skip.contains(&game.id));
+        games.map(|game| (game.id.clone(), game.folder.clone())).collect()
+    });
     measure(&folders, &core.data_dir.to_string_lossy())
 }
 

@@ -24,6 +24,11 @@ pub struct AppState {
     pub sort: Sort,
     /// Sidebar sections folded shut, by key (`favorites`, `games`, `archived`, a collection id).
     pub collapsed: Vec<String>,
+    /// Private collections and their games are in `snapshot`. Off at every start, and while it
+    /// is off the snapshot has them taken out, so every view goes without them.
+    pub private_shown: bool,
+    /// Shows and hides private collections: ⇧⌘P until Settings assigns another.
+    pub private_shortcut: Keystroke,
     /// Where the library's bytes are. Measured again when the set of game folders changes and
     /// when Disk usage opens; the last result stays while a new one is measured.
     pub disk_usage: Option<Arc<DiskUsage>>,
@@ -59,6 +64,8 @@ impl AppState {
             filters: Filters::default(),
             sort: Sort::default(),
             collapsed: Vec::new(),
+            private_shown: false,
+            private_shortcut: parse_shortcut("cmd-shift-p").unwrap_or_default(),
             disk_usage: None,
             disk_key: String::new(),
             measuring: None,
@@ -103,10 +110,13 @@ impl AppState {
         }
         let work = cx.background_spawn(async move { core.snapshot() });
         self.refreshing = Some(cx.spawn(async move |this, cx| {
-            let snapshot = work.await;
+            let mut snapshot = work.await;
             this.update(cx, |this, cx| {
                 this.refreshing = None;
                 if snapshot.revision >= this.snapshot.revision {
+                    if !this.private_shown {
+                        snapshot.hide_private();
+                    }
                     this.snapshot = snapshot;
                     this.loaded = true;
                     this.games_changed(cx);
@@ -140,8 +150,26 @@ impl AppState {
         })
     }
 
+    /// Shows private collections and their games everywhere, or hides them again.
+    pub fn show_private(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown == self.private_shown {
+            return;
+        }
+        self.private_shown = shown;
+        // Hiding does not wait for the next snapshot; showing needs one that has them.
+        if !shown {
+            self.snapshot.hide_private();
+        }
+        // Totals that count private games must not outlast them; the next snapshot measures again.
+        self.disk_usage = None;
+        self.measuring = None;
+        self.disk_key.clear();
+        self.refresh(cx);
+        cx.notify();
+    }
+
     /// Measures again when a game folder was added, removed or found again (missing folders take
-    /// no space).
+    /// no space), and when private games come or go.
     fn games_changed(&mut self, cx: &mut Context<Self>) {
         let snapshot = &self.snapshot;
         let mut folders: Vec<&str> = snapshot
@@ -152,7 +180,7 @@ impl AppState {
             .map(|game| game.folder.as_str())
             .collect();
         folders.sort_unstable();
-        let key = folders.join("\n");
+        let key = format!("{}\n{}", self.private_shown, folders.join("\n"));
         if key != self.disk_key {
             self.disk_key = key;
             self.measure_disk(cx);
@@ -161,7 +189,8 @@ impl AppState {
 
     pub fn measure_disk(&mut self, cx: &mut Context<Self>) {
         let Some(core) = self.core.clone() else { return };
-        let job = cx.background_spawn(async move { components::disk_usage(&core) });
+        let skip = if self.private_shown { Default::default() } else { self.snapshot.private_games.clone() };
+        let job = cx.background_spawn(async move { components::disk_usage(&core, &skip) });
         self.measuring = Some(cx.spawn(async move |this, cx| {
             let usage = job.await;
             this.update(cx, |this, cx| {
@@ -213,4 +242,9 @@ impl AppState {
         self.selected = id;
         cx.notify();
     }
+}
+
+/// A shortcut as `<data>/ui.json` keeps it (`cmd-shift-p`).
+pub fn parse_shortcut(text: &str) -> Option<Keystroke> {
+    Keystroke::parse_with_os(text, OperatingSystem::Mac).ok()
 }

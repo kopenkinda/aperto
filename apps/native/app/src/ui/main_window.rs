@@ -11,10 +11,14 @@ use crate::ui::common::Hugeicon;
 use aperto_core::model::Slot;
 use aperto_core::model::StoreSite;
 use aperto_core::scan::ScanReport;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{prelude::*, *};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -92,13 +96,20 @@ impl MainWindow {
             state.update(cx, |state, _| {
                 state.sort = prefs.sort;
                 state.collapsed = prefs.collapsed;
+                if let Some(shortcut) = prefs.private_shortcut.as_deref().and_then(crate::state::parse_shortcut) {
+                    state.private_shortcut = shortcut;
+                }
             });
             crate::theme::set_look(prefs.look, window, cx);
         }
         let page = cx.new(|cx| GamePage::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(page.downgrade(), window, cx));
         page.update(cx, |page, _| page.sidebar = Some(sidebar.downgrade()));
+        let weak = cx.weak_entity();
         let _subscriptions = vec![
+            cx.intercept_keystrokes(move |event, window, cx| {
+                weak.update(cx, |this, cx| this.keystroke(&event.keystroke, window, cx)).ok();
+            }),
             cx.observe(&state, |this, _, cx| this.state_changed(cx)),
             cx.observe(&sidebar, |_, _, cx| cx.notify()),
             // Electron "focus": scan the games folder and check stale updates (throttled in core).
@@ -172,6 +183,63 @@ impl MainWindow {
         self.show_tab(Tab::Library, window, cx);
     }
 
+    /// Every keystroke comes here before anything acts on it. While Settings asks for the
+    /// private collections shortcut, the keystroke answers it; otherwise that shortcut shows or
+    /// hides them.
+    fn keystroke(&mut self, typed: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(settings) = self.settings.clone().filter(|settings| settings.read(cx).recording) {
+            settings.update(cx, |settings, cx| settings.record(typed, cx));
+            return cx.stop_propagation();
+        }
+        let state = self.state.read(cx);
+        let shortcut = &state.private_shortcut;
+        if typed.modifiers == shortcut.modifiers && typed.key == shortcut.key {
+            self.show_private(!state.private_shown, window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Hiding also closes any open dialog, which may name a private game or act on the game
+    /// shown in its place.
+    fn show_private(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !shown {
+            window.close_all_dialogs(cx);
+        }
+        self.state.update(cx, |state, cx| state.show_private(shown, cx));
+    }
+
+    /// The only sign that private collections are in sight; clicking it hides them again.
+    fn private_chip(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let theme = cx.theme();
+        let state = self.state.read(cx);
+        let tip: SharedString = format!(
+            "Private collections are shown. Click or press {} to hide them.",
+            Kbd::format(&state.private_shortcut)
+        )
+        .into();
+        state.private_shown.then(|| {
+            div()
+                .id("private-shown")
+                .test_support()
+                .self_center()
+                .h_6()
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded_full()
+                .bg(theme.secondary)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.secondary_hover))
+                .child(common::icon(Hugeicon::View, 14.))
+                .child("Private shown")
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.show_private(false, window, cx)))
+        })
+    }
+
     /// Steam's top bar: the window controls, then the tabs, Settings at the far end. The current
     /// tab is underlined.
     fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -208,6 +276,7 @@ impl MainWindow {
             .child(tab(Tab::Discover))
             .child(tab(Tab::DiskUsage))
             .child(div().flex_1())
+            .children(self.private_chip(cx))
             .child(tab(Tab::Settings))
     }
 
