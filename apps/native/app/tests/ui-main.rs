@@ -281,3 +281,24 @@ async fn confirming_remove_takes_the_game_it_was_asked_about_out_of_the_library(
     let names: Vec<String> = core.library().listed().map(|game| game.name.clone()).collect();
     assert_eq!(names, ["Moon Road"]);
 }
+
+#[gpui_kit::test]
+async fn return_in_the_link_dialogs_search_keeps_the_dialog_open(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let (_dir, _state, window) = open(cx);
+    cx.update_window(window, |_, window, cx| {
+        // Signed out of F95zone, so the search needs no network.
+        let ember = "6a1f0d3e-58a4-4d8f-9a55-2b8f8f2b7c11";
+        aperto_app::ui::metadata_dialog::open(ember.into(), aperto_core::model::Site::F95, window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("link-search", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| assert!(window.has_active_dialog(cx))).unwrap();
+}
