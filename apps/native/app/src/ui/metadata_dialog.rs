@@ -24,6 +24,8 @@ pub fn open(game_id: String, site: Site, window: &mut Window, cx: &mut App) {
         dialog
             .centered()
             .close_button(false)
+            // Return searches again; the kit's default would also close the dialog.
+            .on_ok(|_, _, _| false)
             .w(px(578.))
             .p_0()
             .rounded(px(14.))

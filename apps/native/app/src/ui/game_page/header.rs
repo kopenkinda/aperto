@@ -759,9 +759,11 @@ fn menu_option(id: impl Into<ElementId>, icon: AnyElement, label: &str, hint: &s
         .py(px(6.))
         .cursor_pointer()
         .hover(|style| style.bg(theme.accent))
-        .child(div().mt(px(2.)).child(icon))
+        .child(div().mt(px(2.)).flex_shrink_0().child(icon))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .child(label.to_string())
