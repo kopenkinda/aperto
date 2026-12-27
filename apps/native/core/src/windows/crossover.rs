@@ -9,6 +9,7 @@ use crate::model::{Game, Kind, Place, PlaceApp, SteamInstall};
 use crate::scan::Candidate;
 use crate::scan::steam::{installed_apps, steam_values};
 use regex::Regex;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -81,8 +82,8 @@ fn check_bottle(bottle: &str) -> Result<()> {
     Ok(())
 }
 
-/// Checks CrossOver and the bottle, refuses a Retina conflict with another running game, and
-/// switches the bottle's high resolution mode when needed.
+/// Checks CrossOver and the bottle, refuses a Retina conflict with another running game, clears
+/// what a dead Wine server left behind, and switches the bottle's high resolution mode when needed.
 pub fn prepare_bottle(core: &Aperto, game: &Game, bottle: &str) -> Result<()> {
     check_bottle(bottle)?;
     // Wine reads the mode once per bottle, not per program, so games sharing a bottle share it.
@@ -92,6 +93,9 @@ pub fn prepare_bottle(core: &Aperto, game: &Game, bottle: &str) -> Result<()> {
         super::sharing(core, game, &place).into_iter().find(|other| other.high_resolution.unwrap_or(false) != wanted);
     if let Some(other) = conflict {
         bail!("Close {} first. High resolution mode applies to the whole \"{bottle}\" bottle.", other.name);
+    }
+    if let Err(error) = end_orphans(&bottles_folder().join(bottle)) {
+        log::warn!("Could not clear old processes from the \"{bottle}\" bottle: {error:#}");
     }
     // The saved registry is checked first, so most launches skip starting Wine for it.
     if retina_mode_in(&read_text(&bottles_folder().join(bottle).join("user.reg"))) == wanted {
@@ -263,6 +267,48 @@ pub fn end_programs_in(bottle: &str, folder: &Path) -> Result<()> {
     let folders = windows_folders(bottle, folder);
     programs_in(&super::ps("pid=,command=")?, &folders).into_iter().for_each(kill);
     Ok(())
+}
+
+/// SIGKILLs the programs left in a bottle whose Wine server has died. They cannot work without it,
+/// Wine does not end them, and a signal such as SIGINT puts one at 100% CPU for good.
+fn end_orphans(bottle: &Path) -> Result<()> {
+    let processes = super::ps("pid=,command=")?;
+    let programs = pids(&processes, |command| command.contains(".exe"));
+    if programs.is_empty() {
+        return Ok(());
+    }
+    let servers = pids(&processes, |command| command.trim_end().ends_with("/wineserver"));
+    // Wine names a server's folder in /tmp after the bottle folder's device and inode.
+    let info = std::fs::metadata(bottle)?;
+    let folder = format!("/server-{:x}-{:x}", info.dev(), info.ino());
+    let wine: Vec<String> = programs.iter().chain(&servers).map(i32::to_string).collect();
+    // Working directories and mapped files only. lsof also exits with 1 when a process has ended
+    // meanwhile, so only its output counts.
+    let files = Command::new("/usr/sbin/lsof")
+        .args(["-w", "-a", "-d", "cwd,txt", "-Fpn", "-p", &wine.join(",")])
+        .stderr(Stdio::null())
+        .output()?;
+    orphans(&String::from_utf8_lossy(&files.stdout), &servers, &folder).into_iter().for_each(kill);
+    Ok(())
+}
+
+/// The programs of the Wine server that works in `folder`, by `lsof -d cwd,txt -Fpn` output: each has memory
+/// mapped from a file in it. Command lines and working directories cannot tell bottles apart. None
+/// while that server runs, or when the folder of one of `servers` is unknown.
+fn orphans(files: &str, servers: &[i32], folder: &str) -> Vec<i32> {
+    let processes: Vec<(i32, &str)> = files
+        .split("\np")
+        .filter_map(|process| {
+            let (pid, files) = process.split_once('\n')?;
+            Some((pid.trim_start_matches('p').parse().ok()?, files))
+        })
+        .collect();
+    let known = |server: &i32| processes.iter().any(|(pid, files)| pid == server && files.contains("/server-"));
+    if !servers.iter().all(known) || files.lines().any(|file| file.ends_with(folder)) {
+        return Vec::new();
+    }
+    let mapped = format!("{folder}/");
+    processes.iter().filter(|(_, files)| files.contains(&mapped)).map(|(pid, _)| *pid).collect()
 }
 
 /// Steam installed in a CrossOver bottle: its `steam.exe` and its resolved library folders.
@@ -470,6 +516,19 @@ mod tests {
         .join("\n");
         let folders = ["y:\\Games\\My Game\\".to_string(), "z:\\Users\\dk\\Games\\My Game\\".to_string()];
         assert_eq!(programs_in(&processes, &folders), [901, 902]);
+    }
+
+    #[test]
+    fn ends_only_the_programs_of_a_dead_wine_server() {
+        // 20 works in the dead server's bottle but belongs to server 21, and 22 is not Wine's.
+        let files = "p10\nfcwd\nn/b/win11/drive_c/windows\nftxt\nn/private/tmp/.wine-501/server-1-aa/tmpmap-1\n\
+                     p20\nfcwd\nn/b/win11/drive_c/windows\nftxt\nn/private/tmp/.wine-501/server-1-aab/tmpmap-1\n\
+                     p21\nfcwd\nn/private/tmp/.wine-501/server-1-aab\np22\nfcwd\nn/b/win11/drive_c\n";
+        assert_eq!(orphans(files, &[21], "/server-1-aa"), [10]);
+        // A server whose folder is unknown may be this bottle's.
+        assert!(orphans(files, &[21, 30], "/server-1-aa").is_empty());
+        let alive = format!("{files}p30\nfcwd\nn/private/tmp/.wine-501/server-1-aa\n");
+        assert!(orphans(&alive, &[21, 30], "/server-1-aa").is_empty());
     }
 
     #[test]
